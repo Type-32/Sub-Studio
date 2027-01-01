@@ -2397,6 +2397,20 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(modal.locator("[data-pan-switch]").get_attribute("aria-pressed"), "true")
         self.assertEqual(self.state()["revision"], initial["revision"])
 
+    def test_expand_agent_change_and_locate(self):
+        p = self.page
+        self.call("edit", by="MCP", operations=[dict(op="set", id=274, component="Pump",
+                  attrs={"MaxFlow": 720})], dryRun=False)
+        p.locator('[data-right="history"]').click()
+        p.locator("#history-source").select_option("界面")
+        self.assertFalse(p.locator(".log-entry").is_visible())
+        p.locator("#history-source").select_option("MCP")
+        p.locator(".log-entry summary").click()
+        self.assertIn("600 → 720", p.locator(".change-details").inner_text())
+        p.locator("[data-locate-change]").click()
+        self.assertEqual(self.state()["selected"], [274])
+        self.assertTrue(p.locator(".change-details").is_visible())
+
     def test_bridge_reads_do_not_change_the_document(self):
         import asyncio
         from agent import Client

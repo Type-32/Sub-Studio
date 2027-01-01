@@ -35,7 +35,7 @@ from blueprint import (
 )
 from agent_activity import AgentActivity
 from catalog import Catalog
-from changes import describe_changes
+from changes import History, actor, change_details, describe_changes, settings_details
 from collaboration import Collaboration
 from installation import BASE, PORTABLE
 from mod_loader import ModList, package_key
@@ -61,6 +61,7 @@ class Entry:
     rename: bool
     name_only: bool
     purchase: dict | None
+    batch: int
 
 
 @dataclass
@@ -110,7 +111,6 @@ class Studio:
         self.undo_list = deque(maxlen=60)
         self.redo_list = deque(maxlen=60)
         self.focus_serial = 0
-        self.activity = deque(maxlen=40)
         self.agent_activity = AgentActivity()
         self.clipboard: Selection | None = None
         self._open(None)
@@ -184,7 +184,8 @@ class Studio:
         self.root, self.scene, self.scope = root, scene, -1
         self.undo_list.clear()
         self.redo_list.clear()
-        self.activity.clear()
+        self.history = History()
+        self.activity = self.history.rows
         self.identity = secrets.token_hex(6) if root is not None else None
         self.original_sizes = sizes
         self.saved = self.identity if origin != "new" else ""
@@ -349,9 +350,10 @@ class Studio:
             rename,
             name_only,
             self.purchase,
+            self.revision + 1,
         )
 
-    def _restore(self, undo):
+    def _restore(self, undo, args):
         src, dst = (self.undo_list, self.redo_list) if undo else (self.redo_list, self.undo_list)
         if not src:
             raise ValueError("没有可以撤销的修改。" if undo else "没有可以重做的修改。")
@@ -362,15 +364,19 @@ class Studio:
             root.set("name", self.root.get("name"))
         self._sync_dimensions(root)
         scene = self._scene(root, entry.scope)
-        dst.append(self._capture(entry.label, entry.rename, entry.name_only, compact=compact))
+        inverse = self._capture(entry.label, entry.rename, entry.name_only, compact=compact)
+        inverse.batch = entry.batch
+        dst.append(inverse)
+        old_ids = self.scene.entities if entry.scope == self.scope else self._scene(self.root, entry.scope).entities
         src.pop()
         self.purchase = entry.purchase
         self._set_scene(root, scene, entry.scope)
         self.identity = entry.identity
         self.revision += 1
-        self.activity.appendleft(
-            dict(label=("撤销 · " if undo else "重做 · ") + entry.label, revision=self.revision)
-        )
+        original = self.history.records.get(entry.batch)
+        row = dict(label=("撤销 · " if undo else "重做 · ") + entry.label, revision=self.revision,
+                   batch=entry.batch, by=actor(args), scope=self.scope)
+        self.history.record(row, None, original[1] if original else (), scene.entities.keys() - old_ids.keys())
         return self.status()
 
     def _edit(self, args, commit):
@@ -446,6 +452,7 @@ class Studio:
                 rename and len(result["changes"]) == 1 and not (result["created"] or result["deleted"])
             )
             affected = len(result["changed"]) + len(result["created"]) + len(result["deleted"])
+            details = change_details(self.scene, next_scene, result)
             self.undo_list.append(self._capture(label, rename, name_only, compact=affected >= 64))
             if catalog is not self.catalog:
                 self.catalog, self.textures = catalog, textures
@@ -454,16 +461,9 @@ class Studio:
             self.identity = secrets.token_hex(6)
             self._set_scene(root, next_scene, self.scope)
             self.revision += 1
-            self.activity.appendleft(
-                dict(
-                    label=label,
-                    revision=self.revision,
-                    by={"ui": "界面", "CLI": "CLI", "MCP": "MCP"}.get(args.get("by"), "未知"),
-                    created=len(result["created"]),
-                    changed=len(result["changed"]),
-                    deleted=len(result["deleted"]),
-                )
-            )
+            row = dict(label=label, revision=self.revision, by=actor(args), scope=self.scope,
+                       created=len(result["created"]), changed=len(result["changed"]), deleted=len(result["deleted"]))
+            self.history.record(row, details, result["created"] + result["changed"] + result["deleted"], result["created"])
         return result, next_scene, textures
 
     def _configured(self, args):
@@ -487,13 +487,15 @@ class Studio:
         changed = root.attrib != self.root.attrib or purchase != self.purchase
         return root, purchase, changed, directions
 
-    def _remember_settings(self, purchase):
+    def _remember_settings(self, purchase, args, root):
+        details = settings_details(self.root, root, self.purchase, purchase)
         label = "港口建设设置" if purchase else "潜艇保存设置"
         self.undo_list.append(self._capture(label, False, False))
         self.redo_list.clear()
         self.identity = secrets.token_hex(6)
         self.purchase = purchase
-        self.activity.appendleft(dict(label=label, revision=self.revision + 1))
+        self.history.record(dict(label=label, revision=self.revision + 1, by=actor(args), scope=self.scope,
+                                 created=0, changed=0, deleted=0), details)
 
     def _save_options(self, args):
         self._require_document()
@@ -522,7 +524,7 @@ class Studio:
         commit = changed and args.get("dryRun") is False
         if commit:
             scene = self._scene(root, self.scope)
-            self._remember_settings(purchase)
+            self._remember_settings(purchase, args, root)
             self._set_scene(root, scene, self.scope)
             self.revision += 1
         return dict(result, session=self.session, revision=self.revision, name=root.get("name"),
@@ -647,7 +649,7 @@ class Studio:
                 self.identity = secrets.token_hex(6)
         if scene is not None:
             if changed:
-                self._remember_settings(purchase)
+                self._remember_settings(purchase, args, root)
             self.base_preview = root.attrib.pop("previewimage", None)
             self.root, self.scene = root, scene
             self.saved = self.identity
@@ -812,6 +814,10 @@ class Studio:
             return {}
         if action == "agent_activity":
             return self.agent_activity.read()
+        if action == "history":
+            if "session" in args:
+                self._guard(args)
+            return dict(context, document=self.document, **self.history.read(args, self.scene, self.scope))
         if action == "selection":
             return self.collaboration.selection(self, args)
         if action == "unpin":
@@ -1112,7 +1118,7 @@ class Studio:
                 ][:100],
             )
         if action in ("undo", "redo"):
-            return self._restore(action == "undo")
+            return self._restore(action == "undo", args)
         if action == "export":
             root, purchase, _ = self._export(args)
             skins = self.textures.used(root)

@@ -933,10 +933,32 @@ summary:hover,
   color: var(--muted);
   font: 600 12px/1.65 var(--mono);
 }
-.history-actions + .log-entry code {
+#history-source {
+  margin: 6px var(--gutter);
+  width: calc(100% - 2 * var(--gutter));
+}
+.log-entry summary {
+  padding: 7px 10px;
+}
+.change-details {
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.change-details > div {
+  border-top: var(--line);
+  padding: 6px 0;
+}
+.change-details button {
+  color: var(--accent);
+  height: auto;
+  text-align: left;
+  white-space: normal;
+}
+#history-source + .log-entry code {
   color: var(--accent);
 }
-.history-actions + .log-entry {
+#history-source + .log-entry {
   box-shadow: inset 3px 0 var(--accent);
 }
 .log-entry strong {

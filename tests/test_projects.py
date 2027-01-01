@@ -448,6 +448,44 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(state["revision"], after["revision"])
         self.assertEqual(self.editor.root.get("requiredcontentpackages"), "Vanilla")
 
+    def test_history_details_report_omissions_and_scope(self):
+        root = new_design("主艇", "Player", "1.0", "Vanilla")
+        ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0")
+        self.call("import", data=base64.b64encode(encode(root)).decode(), discard=True)
+        hulls = [dict(op="add", kind="Hull", rect=[i*20, 0, 20, 20]) for i in range(82)]
+        ids = self.call("edit", operations=hulls, dryRun=False)["result"]["created"]
+        move = [dict(op="move", ids=ids, dx=1, dy=0)]
+        self.call("edit", operations=move, dryRun=False)
+        row = self.call("history", ids=ids[-1:], details=True)["items"][0]
+        self.assertEqual((row["omittedChanges"], row["omittedObjects"]), (2, 2))
+        self.call("scope", scope=0)
+        self.call("edit", operations=hulls[:1], dryRun=False)
+        old = self.call("history", entry=row["revision"], details=True)["items"][0]
+        self.assertFalse(any(obj["available"] for obj in old["objects"]))
+
+    def test_history_retention_reuse_and_author(self):
+        hull = dict(op="add", kind="Hull", rect=[0, 0, 110, 120])
+        change = self.call("edit", by="MCP", operations=[hull], dryRun=False)
+        n = change["result"]["created"][0]
+        self.call("undo", by="ui")
+        self.call("redo", by="CLI")
+        rows = self.call("history", ids=[n], details=True)["items"]
+        self.assertEqual([row["by"] for row in rows], ["CLI", "界面", "MCP"])
+        self.assertEqual(rows[1]["batch"], change["revision"])
+        self.call("edit", operations=[dict(op="remove", ids=[n])], dryRun=False)
+        again = self.call("edit", operations=[hull], dryRun=False)
+        self.assertEqual(again["result"]["created"], [n])
+        first = self.call("history", source="MCP", details=True)["items"][0]
+        self.assertFalse(first["objects"][0]["available"])
+        self.assertNotIn("objects", self.call("scene")["activity"][0])
+        for _ in range(40):
+            self.call("edit", operations=[dict(op="move", ids=[n], dx=1, dy=0)], dryRun=False)
+        report = self.call("history", limit=1, details=True)
+        self.assertEqual((report["evicted"], report["omitted"]), (5, 39))
+        self.assertTrue(report["items"][0]["objects"][0]["available"])
+        self.call("new", name="无记录", kind="Player", discard=True)
+        self.assertEqual(self.call("history")["items"], [])
+
     def test_selection_requires_live_window_and_current_scope(self):
         root = new_design("上下文", "Player", "1.0", "Vanilla")
         ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0")

@@ -257,6 +257,8 @@ class AgentTests(unittest.TestCase):
             self.assertFalse(proposal["committed"])
             self.assertEqual(stamp(before), stamp(await call("overview")))
             before = await self._turret_trial(call, before)
+            records = await call("history", source="MCP", details=True)
+            self.assertTrue(any(row.get("changes") for row in records["items"]))
             cabinets = await call("search", q="mediumwindowedsteelcabinet", contained=False)
             cabinet = cabinets["items"][0]["id"]
             container = (await call("inspect", ids=[cabinet]))["items"][0]["containers"][0]

@@ -56,6 +56,7 @@ MODES = {
 }
 INSTRUCTIONS = (
     "玩家说“这些”时先调用 selection，只在 state=ready 时使用其 ids，pinned 为明确提供的选区。不要把空选区当作全艇。"
+    "用 history 查当前蓝图近期修改，details=true 返回字段和接线差异，注意省略和淘汰计数。"
     "优先调用 survey 看舱室分布和功能系统，或按任务一次取得匹配设备、参数、接线和位置图。"
     "例如 survey(room='压载舱',system='pumps',side='right')。复用响应中的 session 和 revision。"
     "overview 可查当前文档状态与玩家视野，snapshot 查看蓝图。"
@@ -584,6 +585,7 @@ class Client:
             "trace",
             "survey",
             "selection",
+            "history",
             "overview",
             "status",
             "inspect",
@@ -685,6 +687,13 @@ def mcp_server():
         section: Literal["overview", "status", "diagnose", "packages", "mods", "schema"] = "overview",
     ) -> dict[str, Any]:
         return await client.call({"action": section})
+
+    @app.tool(annotations=read, description="查本次打开蓝图的修改历史。entry 为指定版本；sinceRevision 含该版本。evicted 为已淘汰数。")
+    async def history(source: Literal["MCP", "CLI", "界面", "未知"] | None = None,
+                      ids: list[int] | None = None, entry: int | None = None, sinceRevision: int = 0,
+                      details: bool = False, limit: int = 10) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="history", source=source, ids=ids, entry=entry,
+                                               sinceRevision=sinceRevision, details=details, limit=limit)))
 
     @app.tool(annotations=read, description=(
         "读取玩家固定或最近上报的选区。只有 ready 可用，多个窗口不一致时请玩家固定。"

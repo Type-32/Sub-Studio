@@ -536,7 +536,7 @@ function select(ids, { focus = false, keepTab = false, device = null } = {}) {
   }
   if (!focusLayout && valid.length && !device && innerWidth > 960) expand('right')
   app.selectionCoverage?.()
-  if (app.right === 'checks') renderDevice(app)
+  if (app.right === 'checks' || app.right === 'history') renderDevice(app)
   else renderRight()
   chrome()
   draw()

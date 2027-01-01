@@ -4,7 +4,7 @@ export async function call(action, args = {}) {
   const response = await fetch('/api', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...args, action }),
+    body: JSON.stringify({ ...args, action, ...(['undo', 'redo', 'module_insert', 'save', 'save_options'].includes(action) ? { by: 'ui' } : {}) }),
   })
   return readResponse(response, action === 'export')
 }
