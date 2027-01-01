@@ -412,6 +412,7 @@ export function gestures(app) {
     reset()
   }
   view.guide = drawGuide
+  app.dragging = () => !!(drag || app.dragItem || app.movingDevice || view.transformDrag)
   panelMenus(app)
   board.addEventListener(
     'wheel',

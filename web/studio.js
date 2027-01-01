@@ -23,6 +23,7 @@ import { initPreferences } from './preferences.js'
 import { editCircuit } from './circuit-tools.js'
 import { call, changeScene, loadCatalog, waitForStudio, guard } from './client.js'
 import { gestures, tools } from './gestures.js'
+import { installReview } from './review.js'
 import { imageDialog } from './textures.js'
 import { pickFile } from './import-files.js'
 import { importDialog, inspectCampaign, releaseCampaign } from './campaign.js'
@@ -117,6 +118,7 @@ const windowId = agentWindow ? null : crypto.randomUUID()
 let viewSequence = 0
 let selectionKey
 const pinButton = $('#agent-pin')
+const syncReview = windowId && installReview(app, windowId)
 function showPin({ pinned }) {
   pinButton.hidden = !pinned
   if (pinned) {
@@ -1240,6 +1242,7 @@ async function sync() {
         if (state.reportView && state.hasDocument) await sendView()
       }
       if (windowId) await syncActivity(state)
+      if (windowId) syncReview(state)
       await app.syncPreferences(state)
       if (same(state, app.scene) && app.scene.clipboard === lastClipboard) app.scene.clipboard = state.clipboard
       if (!same(state, app.scene) || state.catalogRevision !== app.scene.catalogRevision) {

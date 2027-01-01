@@ -80,6 +80,7 @@ INSTRUCTIONS = (
     "游戏坐标 X 向右，Y 向上，rect 为 [左,上,宽,高]。"
     "将 operations 交给 snapshot 预览图像或 edit(dryRun=true,impact=true) 核对直接、连带变化和诊断，"
     "确认后以相同 session、revision 和操作调用 edit(dryRun=false)，再截图复核。"
+    "需要玩家在编辑器审阅时改用 propose，可传 selectionToken。用 proposal_status(id) 查结果，切勿另行提交或自动重试。"
     "遇到版本冲突请重读现状。编辑示例见 overview(section='schema')。"
     "可选用本机服务的 /?agent=1 直接操作带标签的画布。普通桌面界面不显示 Agent 开关。"
     "自定义图片先用 import_texture 暂存，再用 add 放置装饰，或用 skin 为单件物品或结构更换外观。"
@@ -400,7 +401,7 @@ class Client:
 
     def _request(self, data=None):
         if data is not None:
-            if self.call_id and data["action"] in ("edit", "undo", "redo", "save_options", "module_insert"):
+            if self.call_id and data["action"] in ("edit", "undo", "redo", "save_options", "module_insert", "propose"):
                 data = dict(data, by=self.source, callId=self.call_id)
             return self._send("POST", "/api", data)
         health = self._send("GET", "/health")
@@ -589,6 +590,7 @@ class Client:
             "trace",
             "survey",
             "selection",
+            "proposal_status",
             "history",
             "properties",
             "overview",
@@ -692,6 +694,16 @@ def mcp_server():
         section: Literal["overview", "status", "diagnose", "packages", "mods", "schema"] = "overview",
     ) -> dict[str, Any]:
         return await client.call({"action": section})
+
+    @app.tool(annotations=change, description="将一批 edit 操作交给玩家在编辑器审阅，不提交。selectionToken 绑定选区。没有窗口时用普通预演。")
+    async def propose(session: str, revision: int, operations: list[dict[str, Any]], label: str,
+                      selectionToken: str | None = None) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="propose", session=session, revision=revision,
+                                               operations=operations, label=label, selectionToken=selectionToken)))
+
+    @app.tool(annotations=read, description="查询提案状态：pending/applied/rejected/stale/expired/failed。应用后返回提交版本。")
+    async def proposal_status(id: str) -> dict[str, Any]:
+        return await client.call(dict(action="proposal_status", id=id))
 
     @app.tool(annotations=read, description="按中英文关键词查找 edit 操作，或传 operation 查参数、约束和示例。required 中的数组表示至少选一项。")
     async def help(query: str = "", operation: str | None = None) -> dict[str, Any]:

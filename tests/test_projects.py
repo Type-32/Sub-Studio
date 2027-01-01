@@ -448,6 +448,74 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(state["revision"], after["revision"])
         self.assertEqual(self.editor.root.get("requiredcontentpackages"), "Vanilla")
 
+    def test_review_race_receipts_and_one_undo(self):
+        from concurrent.futures import ThreadPoolExecutor
+        for window in ("a", "b"):
+            self.call("view", window=window, sequence=1, selected=[])
+        ops = [dict(op="add", kind="Hull", rect=[0, 0, 32, 32])]
+        review = self.call("propose", operations=ops, label="舱室", by="MCP")
+        with self.assertRaisesRegex(ValueError, "已有待审"):
+            self.call("propose", operations=ops)
+        ops[0]["rect"][2] = 99
+        before = self.editor.revision
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda w: self.call("proposal_apply", window=w, id=review["id"]), ("a", "b")))
+        self.assertEqual(replies[0], replies[1])
+        self.assertEqual(replies[0]["state"], "applied")
+        self.assertEqual(self.editor.revision, before + 1)
+        self.assertEqual(next(iter(self.editor.scene.entities.values()))["rect"][2], 32)
+        self.assertEqual(self.call("proposal_reject", window="b", id=review["id"]), replies[0])
+        self.assertEqual(self.call("proposal_status", id=review["id"]), replies[0])
+        self.assertEqual(self.editor.activity[0]["approvedBy"], "界面")
+        self.call("undo", by="ui")
+        self.assertFalse(self.editor.scene.entities)
+        self.assertFalse(self.editor.undo_list)
+        self.call("view", window="a", sequence=2, selected=[])
+        review = self.call("propose", operations=ops)
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda op: self.call(op, window="a", id=review["id"]),
+                                    ("proposal_apply", "proposal_reject")))
+        self.assertEqual(replies[0], replies[1])
+        self.assertEqual(len(self.editor.undo_list), int(replies[0]["state"] == "applied"))
+
+    def test_review_invalidates_on_selection_edits_assets_and_expiry(self):
+        op = dict(op="add", kind="Hull", rect=[0, 0, 32, 32])
+        ids = self.call("edit", operations=[op], dryRun=False)["result"]["created"]
+        move = [dict(op="move", ids=ids, dx=1, dy=0)]
+        for seq, reason in enumerate(("selection", "edit", "texture", "timeout", "close"), 1):
+            window = str(seq)
+            self.call("view", window=window, sequence=1, selected=ids, pin=reason!="selection")
+            token = self.call("selection")["selectionToken"]
+            proposal = self.call("propose", operations=move, selectionToken=token)
+            if reason == "edit":
+                self.call("edit", operations=[dict(op="meta", attrs={"description": "手工"})], dryRun=False)
+            elif reason == "texture":
+                out = BytesIO()
+                Image.new("RGB", (8, 8), "orange").save(out, "PNG")
+                self.call("texture", name="贴图", data=base64.b64encode(out.getvalue()).decode())
+            elif reason == "timeout":
+                self.editor.reviews.pending["until"] = 0
+            else:
+                self.call("view", window=window, sequence=2, selected=[], closed=reason=="close")
+            if reason == "close":
+                for old in range(1, seq):
+                    self.call("view", window=str(old), sequence=3, closed=True)
+            expected = "expired" if reason in ("timeout", "close") else "stale"
+            self.assertEqual(self.call("proposal_apply", id=proposal["id"], window=window)["state"], expected)
+            self.assertEqual(self.editor.scene.entities[ids[0]]["rect"][0], 0)
+
+    def test_review_compares_changes_beyond_display_cap(self):
+        hulls = [dict(op="add", kind="Hull", rect=[i*20, 0, 20, 20]) for i in range(81)]
+        ids = self.call("edit", operations=hulls, dryRun=False)["result"]["created"]
+        self.call("view", window="a", sequence=1, selected=ids)
+        review = self.call("propose", operations=[dict(op="move", ids=ids, dx=1, dy=0)])
+        shown = self.call("proposal_review", window="a", id=review["id"])
+        self.assertEqual(shown["details"]["omittedChanges"], 1)
+        # Simulate an effective default changing only the final (omitted) field on replay.
+        self.editor.reviews.pending["request"]["operations"].append(dict(op="move", id=ids[-1], dx=1, dy=0))
+        self.assertEqual(self.call("proposal_apply", window="a", id=review["id"])["state"], "stale")
+        self.assertEqual(self.editor.revision, review["revision"])
+
     def test_history_details_report_omissions_and_scope(self):
         root = new_design("主艇", "Player", "1.0", "Vanilla")
         ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0")

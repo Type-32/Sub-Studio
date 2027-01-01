@@ -266,6 +266,10 @@ class AgentTests(unittest.TestCase):
             proposal = await call("save_options", ship={"price": 98765}, **stamp(before))
             self.assertEqual(proposal["ship"]["price"], 98765)
             self.assertFalse(proposal["committed"])
+            unavailable = await call("propose", operations=[dict(op="remove", ids=[328])],
+                                     label="核对拆线", **stamp(before))
+            self.assertEqual(unavailable["state"], "unavailable")
+            self.assertEqual((await call("proposal_status", id="unknown"))["state"], "expired")
             self.assertEqual(stamp(before), stamp(await call("overview")))
             before = await self._turret_trial(call, before)
             records = await call("history", source="MCP", details=True)

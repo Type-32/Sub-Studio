@@ -40,6 +40,7 @@ from collaboration import Collaboration
 from installation import BASE, PORTABLE
 from mod_loader import ModList, package_key
 from preferences import DEFAULTS, Preferences
+from proposals import Reviews
 from scene import Scene, match, page, physical_dimensions, summary, union
 from ship_settings import apply_ship_settings, ship_settings
 from survey import Survey
@@ -112,6 +113,7 @@ class Studio:
         self.redo_list = deque(maxlen=60)
         self.focus_serial = 0
         self.agent_activity = AgentActivity()
+        self.reviews = Reviews()
         self.clipboard: Selection | None = None
         self._open(None)
 
@@ -379,7 +381,7 @@ class Studio:
         self.history.record(row, None, original[1] if original else (), scene.entities.keys() - old_ids.keys())
         return self.status()
 
-    def _edit(self, args, commit):
+    def _edit(self, args, commit, *, review=None):
         operations = args.get("operations")
         if type(args.get("impact", False)) is not bool:
             raise ValueError("impact 应为布尔值。")
@@ -448,6 +450,8 @@ class Studio:
         if args.get("impact"):
             result["impact"] = impact_report(self.scene, next_scene, result, operations, self.root, root,
                                              self.marks, self.scope)
+        if review:
+            review(root, next_scene, textures)
         commit = commit and not result["noChange"]
         result["committed"] = commit
         label = str(args.get("label") or " · ".join(op["op"] for op in operations[:3]))[:100]
@@ -468,6 +472,8 @@ class Studio:
             self.revision += 1
             row = dict(label=label, revision=self.revision, by=actor(args), scope=self.scope,
                        created=len(result["created"]), changed=len(result["changed"]), deleted=len(result["deleted"]))
+            if review:
+                row["approvedBy"] = "界面"
             self.history.record(row, details, result["created"] + result["changed"] + result["deleted"], result["created"])
         return result, next_scene, textures
 
@@ -807,10 +813,16 @@ class Studio:
             state = self.status()
             if args.get("window"):
                 state.update(self.collaboration.status(self, args))
+                if proposal := self.reviews.current(self):
+                    state["proposal"] = proposal["id"]
                 if self.agent_activity.serial:
                     self.agent_activity.expire()
                     state["agentSerial"] = self.agent_activity.serial
             return state
+        if action == "propose":
+            return self.reviews.propose(self, args)
+        if action in ("proposal_status", "proposal_review", "proposal_apply", "proposal_reject"):
+            return self.reviews.resolve(self, args)
         if action == "agent_start":
             self.agent_activity.start(args)
             return {}

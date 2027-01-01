@@ -2397,6 +2397,35 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(modal.locator("[data-pan-switch]").get_attribute("aria-pressed"), "true")
         self.assertEqual(self.state()["revision"], initial["revision"])
 
+    def test_shared_review_hides_rejects_and_commits_exactly_once(self):
+        p = self.page
+        p.wait_for_function("async () => (await SubStudio.call('selection')).state === 'empty'")
+        op = dict(op="set", id=274, component="Pump", attrs={"MaxFlow": 720})
+        before = self.state()["revision"]
+        button = p.locator("#agent-proposal")
+        panel = p.locator("#agent-review")
+        for action in ("reject", "apply"):
+            review = self.call("propose", by="MCP", operations=[op], label="调整水泵")
+            button.click()
+            panel.locator("summary").click()
+            self.assertIn("600 → 720", panel.inner_text())
+            p.keyboard.press("Escape")
+            panel.wait_for(state="hidden")
+            self.assertEqual(self.call("proposal_status", id=review["id"])["state"], "pending")
+            self.assertEqual(self.state()["revision"], before)
+            button.click()
+            panel.locator(f"[data-decision={action}]").click()
+            panel.wait_for(state="hidden")
+            self.assertEqual(self.call("proposal_status", id=review["id"])["state"],
+                             "applied" if action == "apply" else "rejected")
+        self.wait_state(revision=before + 1)
+        rows = self.call("history", details=True)["items"]
+        self.assertEqual([(r["by"], r["approvedBy"]) for r in rows], [("MCP", "界面")])
+        self.board.focus()
+        p.keyboard.press("Control+z")
+        self.wait_state(revision=before + 2)
+        self.assertEqual(self.editor.studio.scene.elements[274].find("Pump").get("MaxFlow"), "600")
+
     def test_expand_agent_change_and_locate(self):
         p = self.page
         self.call("edit", by="MCP", operations=[dict(op="set", id=274, component="Pump",

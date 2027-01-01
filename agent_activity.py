@@ -4,7 +4,7 @@ from time import monotonic
 
 
 ACTIONS = {
-    'properties': '查询属性限制',
+    'properties': '查询属性限制', 'propose': '提交审阅',
     'overview': '查看蓝图', 'diagnose': '检查蓝图', 'survey': '调查设备', 'inspect': '读取属性',
     'selection': '读取选区', 'find': '查找对象', 'prefabs': '查找部件', 'library': '查找蓝图',
     'trace': '追踪线路', 'wire': '查看接线', 'coverage': '分析射界', 'snapshot': '绘制预览',
