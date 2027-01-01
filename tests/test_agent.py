@@ -249,6 +249,9 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(flow["value"], "600")
             self.assertTrue(flow["writable"])
             self.assertEqual(stamp(field), stamp(before))
+            removal = await call("edit", operations=[dict(op="remove", ids=[328])], impact=True, **stamp(before))
+            self.assertEqual(removal["result"]["impact"]["collateral"]["count"], 10)
+            self.assertFalse(removal["result"]["committed"])
             for op, message in (
                 (dict(op="meta", attrs={"cargoCapacity": "104; ; ; ;"}), "货物容量"),
                 (dict(op="set", id=240, attrs={"SpriteColor": "255,255,; ;255,255"}), "贴图颜色"),

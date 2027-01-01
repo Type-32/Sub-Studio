@@ -78,7 +78,7 @@ INSTRUCTIONS = (
     "预览其他蓝图时先查 library，再将蓝图库中的 key 传给 snapshot，不会切换当前文档。"
     "添加部件前可以先查 prefabs，再将候选 key 传给 snapshot(mode='palette',keys=[...]) 查看实物。"
     "游戏坐标 X 向右，Y 向上，rect 为 [左,上,宽,高]。"
-    "将 operations 交给 snapshot 预览图像或 edit(dryRun=true) 检查变更，"
+    "将 operations 交给 snapshot 预览图像或 edit(dryRun=true,impact=true) 核对直接、连带变化和诊断，"
     "确认后以相同 session、revision 和操作调用 edit(dryRun=false)，再截图复核。"
     "遇到版本冲突请重读现状。编辑示例见 overview(section='schema')。"
     "可选用本机服务的 /?agent=1 直接操作带标签的画布。普通桌面界面不显示 Agent 开关。"
@@ -1134,11 +1134,12 @@ def mcp_server():
             "Hull 表示舱室。外观操作 skin 的 key 使用 import_texture 的结果，key=null 恢复单件原外观。\n"
             "示例 [{\"op\":\"add\",\"identifier\":\"pump\",\"x\":16,\"y\":64,\"as\":\"p\"},\n"
             "{\"op\":\"set\",\"id\":\"p\",\"component\":\"Pump\",\"attrs\":{\"MaxFlow\":150}}]。\n"
-            "返回新建、修改、删除的 ID、别名和新增问题。提交后可整批撤销，不自动保存。"
+            "返回新建、修改、删除的 ID、别名和新增问题。impact=true 附连带变化、依赖与诊断差异，不模拟游戏。提交后可整批撤销，不自动保存。"
         ),
     )
     async def edit(
-        session: str, revision: int, operations: list[dict[str, Any]], dryRun: bool = True, label: str = ""
+        session: str, revision: int, operations: list[dict[str, Any]], dryRun: bool = True, label: str = "",
+        impact: bool = False,
     ) -> dict[str, Any]:
         return await client.call(
             dict(
@@ -1148,6 +1149,7 @@ def mcp_server():
                 operations=operations,
                 dryRun=dryRun,
                 label=label,
+                impact=impact,
             )
         )
 

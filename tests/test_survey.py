@@ -150,6 +150,43 @@ class SurveyTests(unittest.TestCase):
         row = Survey(sc).read(dict(ids=[5]))["items"][0]
         self.assertTrue(row["layerHiddenByDefault"])
 
+    def test_impact_matches_collateral_removal_repair_and_dismissals(self):
+        s = self.studio
+        s._open(deepcopy(self.boat("Dugong").root), None, "import")
+
+        def change(*ops, commit=False):
+            return s.dispatch(dict(action="edit", session=s.session, revision=s.revision,
+                                   operations=list(ops), dryRun=not commit, impact=True))["result"]["impact"]
+
+        before = s.revision
+        remove = dict(op="remove", ids=[328])
+        trial = change(remove)
+        self.assertEqual([x["id"] for x in trial["direct"]["items"]], [328])
+        self.assertEqual({x["id"] for x in trial["collateral"]["items"] if x["kind"] == "Wire"},
+                         {569, 593, 594, 595, 601})
+        self.assertEqual(trial["diagnostics"]["new"]["count"], 3)
+        self.assertEqual(s.revision, before)
+        self.assertEqual(change(remove, commit=True), trial)
+        s.dispatch(dict(action="undo", session=s.session, revision=s.revision))
+        self.assertIn(594, s.scene.entities)
+        change(dict(op="remove", id=594), commit=True)
+        repair = {"op": "connect", "from": [328, "power"], "to": [274, "power_in"]}
+        report = change(repair)["diagnostics"]
+        self.assertEqual([i["ids"] for i in report["resolved"]["items"]], [[274]])
+        index = next(i for i, issue in enumerate(s.scene.issues) if issue["ids"] == [274])
+        s.dispatch(dict(action="mark_issue", session=s.session, revision=s.revision, index=index, unimportant=True))
+        dismissed = change(repair)["diagnostics"]
+        self.assertEqual(dismissed["resolved"]["count"], 0)
+        self.assertEqual(dismissed["dismissedGone"]["count"], 1)
+        unchanged = change(dict(op="set", id=274, component="Pump", attrs={"MaxFlow": 600}))
+        self.assertTrue(unchanged["noChange"])
+        self.assertEqual(unchanged["diagnostics"]["remaining"]["count"], len(s.scene.issues))
+        self.assertEqual(unchanged["diagnostics"]["dismissed"]["count"], 1)
+        revision = s.revision
+        with self.assertRaisesRegex(ValueError, "第 2 步"):
+            change(repair, {**repair, "to": [274, "set_targetlevel"]}, commit=True)
+        self.assertEqual(s.revision, revision)
+
     def test_edit_diff_preview_noop_atomic_and_stale(self):
         s = self.studio
         s._open(deepcopy(self.boat("Dugong").root), None, "import")

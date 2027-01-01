@@ -94,6 +94,62 @@ def change_details(before, after, result, limit=80):
                 changes=result["changes"], omittedChanges=result.get("omittedChanges", 0))
 
 
+def _targets(operations, aliases):
+    targets = set()
+    for op in operations:
+        refs = [*op.get("ids", []), op.get("id"), op.get("container")]
+        if op["op"] in ("connect", "rewire", "link", "circuit"):
+            for key in ("from", "to"):
+                value = op.get(key)
+                refs.append(value[0] if isinstance(value, list) and value else value)
+        for ref in refs:
+            if isinstance(ref, str):
+                ref = int(ref) if ref.isdecimal() else aliases.get(ref)
+            if type(ref) is int:
+                targets.add(ref)
+    return targets
+
+
+def _batch(items, limit=80):
+    return dict(count=len(items), items=items[:limit], omitted=max(0, len(items)-limit))
+
+
+def impact_report(before, after, result, operations, root, updated, marks, scope):
+    """Report actual effects, not a simulation of in-game power or crew behavior."""
+    targets = _targets(operations, result["aliases"])
+    created = set(result["created"])
+    direct = set(result.get("pasted", [])) | targets
+    attached = {after.entities[n].get("gapId") for n in created}
+    direct.update(n for n in created if n not in attached and
+                  (not after.entities[n].get("parent") or after.entities[n].get("parent") in targets))
+    groups = {"direct": [], "collateral": []}
+    for action in ("deleted", "changed", "created"):
+        for n in result[action]:
+            old = before.entities.get(n)
+            new = after.entities.get(n)
+            obj = old or new
+            group = groups["direct" if n in direct else "collateral"]
+            group.append(dict(id=n, action=action, name=obj["name"][:100],
+                              kind="Wire" if obj.get("wire") else obj["kind"],
+                              **{k: obj[k] for k in ("parent", "room") if k in obj}))
+    old, new = before.checks, after.checks
+    issues = {
+        "new": result["newIssues"],
+        "resolved": [old[k] for k in old if k not in new and k not in marks],
+        "remaining": [new[k] for k in new if k in old and k not in marks],
+        "dismissed": [new[k] for k in new if k in marks],
+        "dismissedGone": [old[k] for k in old if k in marks and k not in new],
+    }
+    def packages(node):
+        return [p.strip() for p in node.get("requiredcontentpackages", "").split(",") if p.strip()]
+
+    existing = {name.casefold() for name in packages(root)}
+    return dict(scope=scope, noChange=result["noChange"],
+                addedPackages=[name for name in packages(updated) if name.casefold() not in existing],
+                diagnostics={key: _batch(rows, 20) for key, rows in issues.items()},
+                **{key: _batch(rows) for key, rows in groups.items()})
+
+
 def settings_details(before, after, purchase, updated):
     fields = []
     for prefix, old, new in (("ship", before.attrib, after.attrib), ("harbor", purchase or {}, updated or {})):

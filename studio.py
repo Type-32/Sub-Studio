@@ -35,7 +35,7 @@ from blueprint import (
 )
 from agent_activity import AgentActivity
 from catalog import Catalog
-from changes import History, actor, change_details, describe_changes, settings_details
+from changes import History, actor, change_details, describe_changes, impact_report, settings_details
 from collaboration import Collaboration
 from installation import BASE, PORTABLE
 from mod_loader import ModList, package_key
@@ -381,6 +381,8 @@ class Studio:
 
     def _edit(self, args, commit):
         operations = args.get("operations")
+        if type(args.get("impact", False)) is not bool:
+            raise ValueError("impact 应为布尔值。")
         if (
             not isinstance(operations, list)
             or not operations
@@ -388,7 +390,7 @@ class Studio:
         ):
             raise ValueError("operations 必须是非空的操作数组。")
         catalog, textures = self.catalog, self.textures
-        pastes = [op for op in operations if op["op"] == "paste"]
+        pastes = [op for op in operations if op.get("op") == "paste"]
         clip = self.clipboard if pastes else None
         if pastes:
             if any("module" in op for op in pastes):
@@ -443,6 +445,9 @@ class Studio:
             for key, issue in next_scene.checks.items()
             if key not in self.scene.checks and key not in self.marks
         ]
+        if args.get("impact"):
+            result["impact"] = impact_report(self.scene, next_scene, result, operations, self.root, root,
+                                             self.marks, self.scope)
         commit = commit and not result["noChange"]
         result["committed"] = commit
         label = str(args.get("label") or " · ".join(op["op"] for op in operations[:3]))[:100]
