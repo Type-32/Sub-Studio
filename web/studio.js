@@ -113,6 +113,34 @@ const modeIcons = {
 }
 const modeKeys = { design: '', wires: 'C', rooms: '', paths: 'N', clean: 'P' }
 const same = (a, b) => a.session === b.session && a.revision === b.revision
+const windowId = agentWindow ? null : crypto.randomUUID()
+let viewSequence = 0
+let selectionKey
+const pinButton = $('#agent-pin')
+function showPin({ pinned }) {
+  pinButton.hidden = !pinned
+  if (pinned) {
+    pinButton.dataset.token = pinned.token
+    pinButton.textContent = `Agent · 已固定 ${pinned.count} · 取消`
+  }
+}
+if (windowId) {
+  app.pinSelection = async (ids) => {
+    if (ids.join() !== app.getIds().join()) throw Error('选区已变化，请重新选择')
+    const state = await sendView(true)
+    if (state?.pinned) toast('已固定选区，连接本机的助手可读取并传给模型服务')
+  }
+  pinButton.onclick = () => run(async () => {
+    await call('unpin', { ...guard(app.scene), token: pinButton.dataset.token })
+    pinButton.hidden = true
+  })
+  window.addEventListener('pagehide', () => {
+    if (!app.scene?.hasDocument) return
+    fetch('/api', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'view', ...guard(app.scene), window: windowId, sequence: ++viewSequence, closed: true })
+    }).catch(() => {})
+  })
+}
 function notifyError(err) {
   if ($('#modal').open) {
     let box = $('.dialog-error')
@@ -214,7 +242,11 @@ function draw() {
         minimap()
         app.lastView = key
         clearTimeout(viewTimer)
-        viewTimer = setTimeout(() => sendView().catch(() => {}), 190)
+        if (windowId) {
+          const selected = app.getIds().join()
+          if (selectionKey !== selected) sendView().catch(() => {})
+          else viewTimer = setTimeout(() => sendView().catch(() => {}), 190)
+        }
       }
     })
 }
@@ -228,9 +260,14 @@ function viewState() {
     tool: app.toolName,
   }
 }
-async function sendView() {
-  if (app.scene?.hasDocument && !app.busy && !agentWindow)
-    await call('view', { ...guard(app.scene), ...viewState() })
+async function sendView(pin = false) {
+  if (!app.scene?.hasDocument || !windowId) return
+  const sequence = ++viewSequence
+  const camera = viewState()
+  selectionKey = camera.selected.join()
+  const state = await call('view', { ...guard(app.scene), ...camera, window: windowId, sequence, pin })
+  if (viewSequence === sequence && same(state, app.scene)) showPin(state)
+  return state
 }
 function resize() {
   const r = board.getBoundingClientRect()
@@ -543,6 +580,10 @@ async function refresh(force = false, opts = {}) {
     clearArt()
   }
   if (reset && focusLayout) toggleFocus(true)
+  if (reset) {
+    selectionKey = null
+    pinButton.hidden = true
+  }
   if (s.document !== current?.document && panelLimit() === 2)
     $('#studio').classList.toggle('no-right', hideInspector())
   app.scene = s
@@ -1163,7 +1204,12 @@ async function sync() {
   if (!app.busy && app.scene) {
     try {
       const lastClipboard = app.scene.clipboard
-      const state = await call('status')
+      const sequence = viewSequence
+      const state = await call('status', windowId ? { window: windowId, sequence } : {})
+      if (windowId && sequence === viewSequence && same(state, app.scene)) {
+        showPin(state)
+        if (state.reportView && state.hasDocument) await sendView()
+      }
       await app.syncPreferences(state)
       if (same(state, app.scene) && app.scene.clipboard === lastClipboard) app.scene.clipboard = state.clipboard
       if (!same(state, app.scene) || state.catalogRevision !== app.scene.catalogRevision) {

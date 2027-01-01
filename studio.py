@@ -35,6 +35,7 @@ from blueprint import (
 )
 from catalog import Catalog
 from changes import describe_changes
+from collaboration import Collaboration
 from installation import BASE, PORTABLE
 from mod_loader import ModList, package_key
 from preferences import DEFAULTS, Preferences
@@ -187,6 +188,7 @@ class Studio:
         self.saved = self.identity if origin != "new" else ""
         self.camera = {}
         self.focus = None
+        self.collaboration = Collaboration()
         self.revision += 1
 
     @staticmethod
@@ -793,7 +795,18 @@ class Studio:
         action = args["action"]
         context = dict(session=self.session, revision=self.revision)
         if action == "status":
-            return self.status()
+            state = self.status()
+            if args.get("window"):
+                state.update(self.collaboration.status(self, args))
+            return state
+        if action == "selection":
+            return self.collaboration.selection(self, args)
+        if action == "unpin":
+            self._guard(args)
+            pin = self.collaboration.pin
+            if pin and pin["token"] == args.get("token"):
+                self.collaboration.pin = None
+            return context
         if action == "save_options":
             return self._save_options(args)
         if action == "settings":
@@ -869,11 +882,18 @@ class Studio:
             self._guard(args)
             if self.scene is None:
                 return context
-            self.camera = {
+            camera = {
                 key: args[key]
                 for key in ("rect", "size", "zoom", "selected", "layers", "tool")
                 if key in args
             }
+            if "window" in args:
+                self.collaboration.update(self, args, camera)
+                active = self.collaboration.active()
+                self.camera = max(active, key=lambda v: v["reported"])["camera"].copy() if active else {}
+                context.update(self.collaboration.status(self, args))
+            else:
+                self.camera = camera
             return context
         if action == "scene":
             if "operations" in args:

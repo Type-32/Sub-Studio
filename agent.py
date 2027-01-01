@@ -53,6 +53,7 @@ MODES = {
     "wire": "只看一根电线",
 }
 INSTRUCTIONS = (
+    "玩家说“这些”时先调用 selection，只在 state=ready 时使用其 ids，pinned 为明确提供的选区。不要把空选区当作全艇。"
     "优先调用 survey 看舱室分布和功能系统，或按任务一次取得匹配设备、参数、接线和位置图。"
     "例如 survey(room='压载舱',system='pumps',side='right')。复用响应中的 session 和 revision。"
     "overview 可查当前文档状态与玩家视野，snapshot 查看蓝图。"
@@ -542,6 +543,7 @@ class Client:
             "save_options",
             "trace",
             "survey",
+            "selection",
             "overview",
             "status",
             "inspect",
@@ -578,7 +580,7 @@ class Client:
             await self._ready()
             if action == "generate":
                 return await self._generate(data)
-            if action == "survey":
+            if action in ("survey", "selection"):
                 report = await asyncio.to_thread(self._request, data)
                 if data.get("image") and (report.get("items") or report.get("rooms")):
                     picture = await self._render(dict(mode="survey", report=report), report)
@@ -644,6 +646,15 @@ def mcp_server():
         section: Literal["overview", "status", "diagnose", "packages", "mods", "schema"] = "overview",
     ) -> dict[str, Any]:
         return await client.call({"action": section})
+
+    @app.tool(annotations=read, description=(
+        "读取玩家固定或最近上报的选区。只有 ready 可用，多个窗口不一致时请玩家固定。"
+        "ids 为全部编号，items 分页；details 展开接线与诊断，image 附位置图。"
+    ))
+    async def selection(details: bool = False, image: bool = False, limit: int = 20, offset: int = 0) -> CallToolResult:
+        return illustrated(await client.call(dict(
+            action="selection", details=details, image=image, limit=limit, offset=offset,
+        )))
 
     @app.tool(
         annotations=change,

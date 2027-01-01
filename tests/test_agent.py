@@ -204,6 +204,7 @@ class AgentTests(unittest.TestCase):
                 return response.structuredContent
 
             initial = await call("overview")
+            self.assertEqual((await call("selection"))["state"], "noDocument")
             self.assertFalse(initial["hasDocument"])
             self.assertIsNone(initial["name"])
             mods = await call("overview", section="mods")
@@ -223,6 +224,7 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(preview["lightTime"], 0.25)
             self.assertEqual(stamp(await call("overview")), stamp(initial))
             before = await call("document", action="open", key=source["key"], **stamp(initial))
+            self.assertEqual((await call("selection", image=True))["state"], "noWindow")
             for op, message in (
                 (dict(op="meta", attrs={"cargoCapacity": "104; ; ; ;"}), "货物容量"),
                 (dict(op="set", id=240, attrs={"SpriteColor": "255,255,; ;255,255"}), "贴图颜色"),

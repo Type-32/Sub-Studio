@@ -448,6 +448,32 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(state["revision"], after["revision"])
         self.assertEqual(self.editor.root.get("requiredcontentpackages"), "Vanilla")
 
+    def test_selection_requires_live_window_and_current_scope(self):
+        root = new_design("上下文", "Player", "1.0", "Vanilla")
+        ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0")
+        self.call("import", data=base64.b64encode(encode(root)).decode(), discard=True)
+        self.assertEqual(self.call("selection")["state"], "noWindow")
+        hull = dict(op="add", kind="Hull", rect=[0, 0, 110, 120])
+        ids = self.call("edit", operations=[hull], dryRun=False)["result"]["created"]
+        self.call("view", window="first", sequence=2, selected=ids, pin=True)
+        token = self.call("selection")["selectionToken"]
+        self.call("view", window="first", sequence=1, selected=[])
+        self.assertEqual(self.call("selection")["ids"], ids)
+        self.call("scope", scope=0)
+        self.assertNotIn("selectionToken", self.call("selection"))
+        self.call("view", window="first", sequence=3, selected=[])
+        self.assertEqual(self.call("selection")["state"], "empty")
+        ids = self.call("edit", operations=[hull], dryRun=False)["result"]["created"]
+        self.call("view", window="first", sequence=4, selected=ids)
+        self.assertNotEqual(token, self.call("selection")["selectionToken"])
+        self.call("undo")
+        self.assertEqual(self.call("selection")["state"], "missing")
+        self.call("view", window="first", sequence=5, selected=[])
+        self.editor.collaboration.windows["first"]["seen"] -= 6
+        self.assertEqual(self.call("selection")["state"], "delayed")
+        self.editor.collaboration.windows["first"]["seen"] -= 7
+        self.assertEqual(self.call("selection")["state"], "noWindow")
+
     def test_undo_in_linked_sub_keeps_geometry_and_clears_deleted_selection(self):
         root = new_design("主艇", "Player", "1.0", "Vanilla")
         ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0")

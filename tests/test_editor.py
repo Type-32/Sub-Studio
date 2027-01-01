@@ -2397,6 +2397,49 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(modal.locator("[data-pan-switch]").get_attribute("aria-pressed"), "true")
         self.assertEqual(self.state()["revision"], initial["revision"])
 
+    def test_share_selection_without_retargeting(self):
+        p = self.page
+
+        def choose(page, n):
+            page.keyboard.press("Control+f")
+            page.locator("#obj-search").fill(f"#{n}")
+            page.locator("#obj-search").press("Enter")
+
+        def reported(state, ids):
+            p.wait_for_function("""async ([state, ids]) => {
+                const r = await SubStudio.call('selection')
+                return r.state === state && String(r.ids) === String(ids)
+            }""", arg=[state, ids], polling=80)
+
+        choose(p, 274)
+        choose(p, 240)
+        reported("ready", [240])
+        with p.expect_response(lambda r: r.request.method == "POST" and r.request.post_data_json["action"] == "copy"):
+            p.keyboard.press("Control+c")
+            choose(p, 274)
+        reported("ready", [274])
+        p.locator('#left [data-select="274"]').click(button="right")
+        p.locator('[data-menu="pin-selection"]').click()
+        p.locator("#agent-pin").wait_for()
+        pinned = self.call("selection", details=True)
+        self.assertTrue(pinned["pinned"])
+        self.assertTrue(pinned["items"][0]["connections"])
+        choose(p, 240)
+        other = self.window()
+        choose(other, 274)
+        self.assertEqual(self.call("selection")["selectionToken"], pinned["selectionToken"])
+        p.locator("#agent-pin").click()
+        reported("ambiguous", [])
+        other.close()
+        reported("ready", [240])
+        self.assertNotEqual(self.call("selection")["selectionToken"], pinned["selectionToken"])
+        self.board.focus()
+        p.keyboard.press("Control+a")
+        p.wait_for_function("async () => (await SubStudio.call('selection')).count > 20", polling=100)
+        report = self.call("selection", limit=2)
+        self.assertEqual(report["ids"], self.state()["selected"])
+        self.assertEqual(report["omitted"], report["count"] - 2)
+
     def test_human_and_agent_share_edits_not_view_modes(self):
         agent = self.window("?agent=1")
         entry = self.state(agent)
