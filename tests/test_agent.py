@@ -241,6 +241,14 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(stamp(await call("overview")), stamp(initial))
             before = await call("document", action="open", key=source["key"], **stamp(initial))
             self.assertEqual((await call("selection", image=True))["state"], "noWindow")
+            self.assertEqual((await call("help", query="改接电线"))["items"][0]["operation"], "rewire")
+            rewire = await call("help", operation="rewire")
+            self.assertEqual(rewire["example"]["op"], "rewire")
+            field = await call("properties", id=274, component="Pump", key="MaxFlow", detail=True)
+            flow = field["components"][0]["fields"]["MaxFlow"]
+            self.assertEqual(flow["value"], "600")
+            self.assertTrue(flow["writable"])
+            self.assertEqual(stamp(field), stamp(before))
             for op, message in (
                 (dict(op="meta", attrs={"cargoCapacity": "104; ; ; ;"}), "货物容量"),
                 (dict(op="set", id=240, attrs={"SpriteColor": "255,255,; ;255,255"}), "贴图颜色"),

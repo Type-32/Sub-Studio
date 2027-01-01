@@ -973,6 +973,13 @@ class Studio:
             self._guard(args)
             self._require_document()
             return dict(context, **fabrication.preview(self.scene, args))
+        if action == "properties":
+            from property_info import properties
+
+            self._require_document()
+            fields = properties(self.scene, args["id"], args.get("component"), args.get("index"),
+                                key=args.get("key"), detail=args.get("detail", False))
+            return dict(context, scope=self.scope, **fields)
         if action == "inspect":
             self._require_document()
             ids = args.get("ids") or [args.get("id")]

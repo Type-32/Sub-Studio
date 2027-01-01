@@ -18,6 +18,7 @@ from zipfile import is_zipfile
 
 from blueprint import atomic_save
 from installation import BASE, editor_port, service_id
+from operation_help import lookup
 
 TEXTURES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 Mode = Literal["agent", "design", "rooms", "wires", "paths", "clean"]
@@ -57,6 +58,7 @@ MODES = {
 INSTRUCTIONS = (
     "玩家说“这些”时先调用 selection，只在 state=ready 时使用其 ids，pinned 为明确提供的选区。不要把空选区当作全艇。"
     "用 history 查当前蓝图近期修改，details=true 返回字段和接线差异，注意省略和淘汰计数。"
+    "用 help(query='改接电线') 找操作，help(operation='rewire') 查单项示例。用 properties(id=274,component='Pump') 核对可写字段。"
     "优先调用 survey 看舱室分布和功能系统，或按任务一次取得匹配设备、参数、接线和位置图。"
     "例如 survey(room='压载舱',system='pumps',side='right')。复用响应中的 session 和 revision。"
     "overview 可查当前文档状态与玩家视野，snapshot 查看蓝图。"
@@ -558,6 +560,8 @@ class Client:
         action = data["action"]
         if action == "schema":
             return schema()
+        if action == "help":
+            return lookup(schema() if data.get("operation") else None, data.get("query", ""), data.get("operation"))
         if "hypothetical" in data and (action not in ("analyze","snapshot") or data.get("mode")!="coverage"):
             raise ValueError("试装仅适用于 coverage 射界分析")
         if action == "analyze":
@@ -586,6 +590,7 @@ class Client:
             "survey",
             "selection",
             "history",
+            "properties",
             "overview",
             "status",
             "inspect",
@@ -687,6 +692,16 @@ def mcp_server():
         section: Literal["overview", "status", "diagnose", "packages", "mods", "schema"] = "overview",
     ) -> dict[str, Any]:
         return await client.call({"action": section})
+
+    @app.tool(annotations=read, description="按中英文关键词查找 edit 操作，或传 operation 查参数、约束和示例。required 中的数组表示至少选一项。")
+    async def help(query: str = "", operation: str | None = None) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="help", query=query, operation=operation)))
+
+    @app.tool(annotations=read, description="查对象或组件的 set 属性、默认值、限制。index 从 0 开始。key 限定字段，detail 附属性说明。")
+    async def properties(id: int, component: str | None = None, index: int | None = None,
+                         key: str | None = None, detail: bool = False) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="properties", id=id, component=component,
+                                               index=index, key=key, detail=detail)))
 
     @app.tool(annotations=read, description="查本次打开蓝图的修改历史。entry 为指定版本；sinceRevision 含该版本。evicted 为已淘汰数。")
     async def history(source: Literal["MCP", "CLI", "界面", "未知"] | None = None,
