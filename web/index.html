@@ -123,6 +123,7 @@
     <div class="foot-main">
       <span id="counts"></span><span class="spacer"></span>
       <button id="agent-pin" hidden title="取消固定选区（本机连接的助手共享此上下文）"></button>
+      <button id="agent-status" hidden popovertarget="agent-activity" aria-live="polite"></button>
       <span id="pointer" class="mono"></span>
       <button data-action="step" id="step" title="调整吸附步长"></button>
 
@@ -134,6 +135,7 @@
     <button data-action="inspect-panel" aria-controls="right" aria-expanded="false"><i data-icon="panel-right"></i>属性</button>
   </div>
 </div>
+<section id="agent-activity" popover aria-label="Agent 活动"></section>
 <div id="popup" hidden></div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <dialog id="modal"></dialog>

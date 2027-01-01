@@ -1200,6 +1200,35 @@ function events() {
   for (const limit of [740, 960])
     matchMedia('(max-width:' + limit + 'px)').addEventListener('change', compact)
 }
+const activityButton = $('#agent-status')
+const activityPanel = $('#agent-activity')
+let agentSerial = 0, lastAgentEdit, activityTimer
+activityPanel.addEventListener('toggle', () => {
+  if (!activityPanel.matches(':popover-open') && !activityTimer) activityButton.hidden = true
+})
+async function syncActivity(state) {
+  if (agentSerial === (state.agentSerial || 0) && !app.offline) return
+  const { items, serial } = await call('agent_activity')
+  agentSerial = serial
+  lastAgentEdit = items.find((item) => item.revision)?.revision
+  const words = { running: '进行中', done: '完成', invalid: '未通过校验', failed: '服务错误', interrupted: '连接中断，结果未确认' }
+  const describe = (row) => `${row.source} · ${row.name}${row.count ? ' ' + row.count : ''} · ${words[row.state]}`
+  activityPanel.innerHTML = '<strong>Agent 活动</strong>' + items.map((row) =>
+    `<div>${esc(describe(row))}${row.repeat ? ' ×' + row.repeat : ''}${row.revision ? ' · R' + row.revision : ''}</div>`
+  ).join('')
+  clearTimeout(activityTimer)
+  const latest = items[0]
+  if (!latest || (latest.state !== 'running' && latest.ageMs > 8000)) {
+    activityButton.hidden = true
+    return
+  }
+  activityButton.hidden = false
+  activityButton.textContent = describe(latest)
+  activityTimer = latest.state === 'running' ? -1 : setTimeout(() => {
+    activityTimer = null
+    if (!activityPanel.matches(':popover-open')) activityButton.hidden = true
+  }, 8000)
+}
 async function sync() {
   if (!app.busy && app.scene) {
     try {
@@ -1210,12 +1239,13 @@ async function sync() {
         showPin(state)
         if (state.reportView && state.hasDocument) await sendView()
       }
+      if (windowId) await syncActivity(state)
       await app.syncPreferences(state)
       if (same(state, app.scene) && app.scene.clipboard === lastClipboard) app.scene.clipboard = state.clipboard
       if (!same(state, app.scene) || state.catalogRevision !== app.scene.catalogRevision) {
         if (!document.querySelector('dialog[open]')) {
           await refresh()
-          if (state.hasDocument) toast('蓝图已更新')
+          if (state.hasDocument && state.revision !== lastAgentEdit) toast('蓝图已更新')
         }
       } else if (state.focusSerial !== appliedFocus) agentFocus(state)
       if (app.offline) {
@@ -1225,6 +1255,8 @@ async function sync() {
     } catch {
       if (!app.offline) {
         toast('与本地编辑服务的连接中断', true)
+        activityButton.hidden = true
+        activityPanel.hidePopover()
         app.offline = true
       }
     }

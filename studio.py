@@ -33,6 +33,7 @@ from blueprint import (
     parse_xml,
     prepare_export,
 )
+from agent_activity import AgentActivity
 from catalog import Catalog
 from changes import describe_changes
 from collaboration import Collaboration
@@ -110,6 +111,7 @@ class Studio:
         self.redo_list = deque(maxlen=60)
         self.focus_serial = 0
         self.activity = deque(maxlen=40)
+        self.agent_activity = AgentActivity()
         self.clipboard: Selection | None = None
         self._open(None)
 
@@ -456,7 +458,7 @@ class Studio:
                 dict(
                     label=label,
                     revision=self.revision,
-                    by="界面" if args.get("by") == "ui" else "Agent",
+                    by={"ui": "界面", "CLI": "CLI", "MCP": "MCP"}.get(args.get("by"), "未知"),
                     created=len(result["created"]),
                     changed=len(result["changed"]),
                     deleted=len(result["deleted"]),
@@ -798,7 +800,18 @@ class Studio:
             state = self.status()
             if args.get("window"):
                 state.update(self.collaboration.status(self, args))
+                if self.agent_activity.serial:
+                    self.agent_activity.expire()
+                    state["agentSerial"] = self.agent_activity.serial
             return state
+        if action == "agent_start":
+            self.agent_activity.start(args)
+            return {}
+        if action == "agent_end":
+            self.agent_activity.finish(args["callId"], args["outcome"])
+            return {}
+        if action == "agent_activity":
+            return self.agent_activity.read()
         if action == "selection":
             return self.collaboration.selection(self, args)
         if action == "unpin":
@@ -1084,6 +1097,9 @@ class Studio:
             base = self.scene
             commit = args.get("dryRun") is False
             result, scene, _ = self._edit(args, commit)
+            event = self.agent_activity.pending.get(args.get("callId"))
+            if result["committed"] and event:
+                event["revision"] = self.revision
             if commit and args.get("sceneDelta") is True:
                 return dict(self.status(), **self.scene.data(base), activity=list(self.activity), result=result)
             return dict(

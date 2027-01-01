@@ -2397,6 +2397,24 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(modal.locator("[data-pan-switch]").get_attribute("aria-pressed"), "true")
         self.assertEqual(self.state()["revision"], initial["revision"])
 
+    def test_bridge_reads_do_not_change_the_document(self):
+        import asyncio
+        from agent import Client
+
+        p = self.page
+        p.set_viewport_size({"width": 850, "height": 600})
+        before = self.state()
+        client = Client(port=self.editor.port)
+        self.editor.studio.pool.submit(asyncio.run, client.call(dict(action="inspect", ids=[274]))).result()
+        p.locator("#agent-status").click()
+        panel = p.locator("#agent-activity")
+        self.assertIn("CLI · 读取属性 1 · 完成", panel.inner_text())
+        p.keyboard.press("Escape")
+        panel.wait_for(state="hidden")
+        self.assertEqual(self.state()["revision"], before["revision"])
+        self.assertEqual(self.state()["dirty"], before["dirty"])
+        self.assertEqual(self.call("overview")["activity"], [])
+
     def test_share_selection_without_retargeting(self):
         p = self.page
 

@@ -5,6 +5,8 @@ import gzip
 import http.client
 import json
 import os
+import secrets
+from contextlib import asynccontextmanager, suppress
 import subprocess
 import sys
 import time
@@ -350,14 +352,53 @@ def _compact(values):
 
 
 class Client:
-    def __init__(self, port=None):
+    def __init__(self, port=None, *, source="CLI"):
+        self.source = source
+        self.call_id = None
         self.port = editor_port(port)
         self.origin = f"http://127.0.0.1:{self.port}"
         self.installation = service_id()
         self.lock = asyncio.Lock()
 
+    @asynccontextmanager
+    async def _activity(self, request):
+        async with self.lock:
+            await self._ready()
+            kind = request["action"]
+            if kind in ("status", "history", "proposal_status"):
+                yield
+                return
+            if kind == "analyze":
+                kind = request.get("mode")
+            if (kind in ("edit", "generate", "module_insert", "module_save", "module_delete")
+                    and request.get("dryRun", True)) or (kind == "publish" and request.get("update") and not request.get("confirmation")):
+                kind = "preview"
+            key = secrets.token_hex(10)
+            targets = request.get("operations") or request.get("ids")
+            start = dict(action="agent_start", callId=key, kind=kind, by=self.source,
+                         count=len(targets) if isinstance(targets, list) else 0)
+            await asyncio.to_thread(self._request, start)
+            self.call_id = key
+            outcome = "interrupted"
+            try:
+                yield
+                outcome = "done"
+            except ValueError:
+                outcome = "invalid"
+                raise
+            except (OSError, RuntimeError, http.client.HTTPException):
+                outcome = "failed"
+                raise
+            finally:
+                self.call_id = None
+                # Never turn a successful write into a retry because the indicator lost its connection.
+                with suppress(OSError, RuntimeError, ValueError, http.client.HTTPException):
+                    await asyncio.to_thread(self._request, dict(action="agent_end", callId=key, outcome=outcome))
+
     def _request(self, data=None):
         if data is not None:
+            if self.call_id and data["action"] in ("edit", "undo", "redo", "save_options", "module_insert"):
+                data = dict(data, by=self.source, callId=self.call_id)
             return self._send("POST", "/api", data)
         health = self._send("GET", "/health")
         if health.get("service") != "SubStudio":
@@ -532,8 +573,7 @@ class Client:
             if destination not in (None, "desktop", "local"):
                 raise ValueError("请选择桌面或本地 Mod。")
             source = await asyncio.to_thread(_campaign_save, data.get("path"))
-            async with self.lock:
-                await self._ready()
+            async with self._activity(request):
                 return await asyncio.to_thread(self._extract_submarine, source, destination)
         if action == "snapshot" and ("key" in data or "module" in data):
             if ("key" in data and "module" in data) or "operations" in data or data.get("mode") == "palette":
@@ -576,8 +616,7 @@ class Client:
             if not isinstance(keys, list) or not 1 <= len(keys) <= 24:
                 raise ValueError("palette 需要 1 至 24 个 prefabs 结果中的 key。")
         target = _prepare_transfer(data)
-        async with self.lock:
-            await self._ready()
+        async with self._activity(request):
             if action == "generate":
                 return await self._generate(data)
             if action in ("survey", "selection"):
@@ -621,7 +660,7 @@ def mcp_server():
     from mcp.server.fastmcp import FastMCP
     from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
-    client = Client()
+    client = Client(source="MCP")
     app = FastMCP("SubStudio", instructions=INSTRUCTIONS, log_level="WARNING")
     read = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     change = ToolAnnotations(readOnlyHint=False, openWorldHint=False)
@@ -1317,10 +1356,10 @@ async def cli(options):
             raise ValueError("请求中的 out 与 --out 路径不一致。")
         out = data.pop("out")
     if out is not None:
-        if data.get("action") not in ("snapshot", "export", "survey", "generate", "analyze"):
-            raise ValueError("--out 用于 survey、generate、analyze、snapshot 和 export。")
+        if data.get("action") not in ("snapshot", "export", "survey", "generate", "analyze", "selection"):
+            raise ValueError("--out 用于 survey、selection、generate、analyze、snapshot 和 export。")
         data["path"] = out
-    picture = data.get("action") in ("survey", "generate", "analyze")
+    picture = data.get("action") in ("survey", "generate", "analyze", "selection")
     if picture:
         data["image"] = bool(data.get("path"))
     if data.get("action") == "snapshot" or picture and data["image"]:

@@ -37,6 +37,22 @@ class AgentTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SUBSTUDIO_PORT"):
                     Client()
 
+    def test_activity_expires_without_retaining_user_arguments(self):
+        from agent_activity import AgentActivity
+
+        events = AgentActivity()
+        for key in ("slow", "one", "two"):
+            events.start(dict(kind="inspect", by="MCP", callId=key, path="private", count=3))
+            if key != "slow":
+                events.finish(key, "done")
+        pending, complete = events.read()["items"]
+        self.assertEqual((pending["state"], complete["repeat"]), ("running", 2))
+        self.assertNotIn("private", str(complete))
+        events.pending["slow"]["at"] -= 121
+        self.assertEqual(events.read()["items"][0]["state"], "interrupted")
+        events.finish("slow", "done")
+        self.assertEqual(events.read()["items"][0]["state"], "interrupted")
+
     def test_guards_before_connecting(self):
         async def exercise():
             client = Client(port=65535)
