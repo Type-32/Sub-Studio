@@ -2397,6 +2397,35 @@ class EditorTests(unittest.TestCase):
         self.assertEqual(modal.locator("[data-pan-switch]").get_attribute("aria-pressed"), "true")
         self.assertEqual(self.state()["revision"], initial["revision"])
 
+    def test_temporary_notes_do_not_capture_gestures_or_export(self):
+        p = self.page
+        self.call("focus", ids=[274], mode="design")
+        before = self.state()
+        options = dict(mode="clean", ids=[274], width=480, height=320)
+        png = self.call("snapshot", **options)["png"]
+        self.call("annotate", items=[dict(id=274, pin="power_in", label="<水泵>", to=dict(id=328, pin="power"))])
+        label = p.locator("#agent-notes span")
+        self.assertIn("<水泵>", label.inner_text())
+        self.assertEqual(p.locator("#agent-notes path.suggestion").count(), 1)
+        self.assertEqual(self.call("snapshot", **options)["png"], png)
+        x, y = self.screen([1159, -344])
+        p.mouse.move(x, y)
+        p.mouse.down()
+        p.mouse.move(x+64, y)
+        p.keyboard.press("Escape")
+        p.mouse.up()
+        self.assertTrue(label.is_visible())
+        self.assertEqual(self.state()["revision"], before["revision"])
+        p.locator('[data-left="layers"]').click()
+        p.locator('[data-eye="@Item"]').click()
+        label.wait_for(state="hidden")
+        p.locator('[data-eye="@Item"]').click()
+        label.wait_for()
+        self.board.focus()
+        p.keyboard.press("Escape")
+        label.wait_for(state="hidden")
+        self.assertFalse(self.call("history")["items"])
+
     def test_shared_review_hides_rejects_and_commits_exactly_once(self):
         p = self.page
         p.wait_for_function("async () => (await SubStudio.call('selection')).state === 'empty'")

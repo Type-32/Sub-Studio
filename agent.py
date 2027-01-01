@@ -81,6 +81,7 @@ INSTRUCTIONS = (
     "将 operations 交给 snapshot 预览图像或 edit(dryRun=true,impact=true) 核对直接、连带变化和诊断，"
     "确认后以相同 session、revision 和操作调用 edit(dryRun=false)，再截图复核。"
     "需要玩家在编辑器审阅时改用 propose，可传 selectionToken。用 proposal_status(id) 查结果，切勿另行提交或自动重试。"
+    "用 annotate 在画布上临时解释设备、端口或建议接线，不修改蓝图，不移动视野。"
     "遇到版本冲突请重读现状。编辑示例见 overview(section='schema')。"
     "可选用本机服务的 /?agent=1 直接操作带标签的画布。普通桌面界面不显示 Agent 开关。"
     "自定义图片先用 import_texture 暂存，再用 add 放置装饰，或用 skin 为单件物品或结构更换外观。"
@@ -694,6 +695,13 @@ def mcp_server():
         section: Literal["overview", "status", "diagnose", "packages", "mods", "schema"] = "overview",
     ) -> dict[str, Any]:
         return await client.call({"action": section})
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False),
+              description='替换本艇临时标注（最多12条，2分钟）。示例 items=[{"id":274,"pin":"power_in","label":"检查供电","to":{"id":328,"pin":"power"}}]。也可用 point=[x,y]，severity=info/warning。单传 clear=handle 清除。')
+    async def annotate(session: str, revision: int, items: list[dict[str, Any]] | None = None,
+                       clear: str | None = None) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="annotate", session=session, revision=revision,
+                                               items=items, clear=clear)))
 
     @app.tool(annotations=change, description="将一批 edit 操作交给玩家在编辑器审阅，不提交。selectionToken 绑定选区。没有窗口时用普通预演。")
     async def propose(session: str, revision: int, operations: list[dict[str, Any]], label: str,

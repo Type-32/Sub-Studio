@@ -1,5 +1,6 @@
 """Transient editor context. Call under Studio.lock, never serialize into a blueprint."""
 
+import math
 import secrets
 from time import monotonic
 
@@ -11,6 +12,7 @@ class Collaboration:
     def __init__(self):
         self.windows = {}
         self.pin = None
+        self.notes = None
 
     def _expire(self):
         # Hidden editors poll every 2.4s. Allow several missed polls before retiring a window.
@@ -54,9 +56,64 @@ class Collaboration:
             view['seen'] = monotonic()
         result = dict(reportView=not view or view['closed'] or view['revision'] != studio.revision
                       or view['sequence'] < args.get('sequence', 0))
+        if self.annotations(studio):
+            result['annotations'] = self.notes['handle']
         if self.pin and self.pin['revision'] == studio.revision:
             result['pinned'] = dict(count=len(self.pin['ids']), token=self.pin['token'])
         return result
+
+    def annotations(self, studio):
+        if self.notes and (self.notes['revision'] != studio.revision or monotonic() >= self.notes['until']):
+            self.notes = None
+        return self.notes
+
+    def annotate(self, studio, args):
+        studio._guard(args)
+        studio._require_document()
+        if 'clear' in args:
+            if 'items' in args:
+                raise ValueError('请单独清除标注')
+            cleared = bool(self.annotations(studio) and args['clear'] == self.notes['handle'])
+            if cleared:
+                self.notes = None
+            return dict(cleared=cleared)
+        items = args.get('items')
+        if not isinstance(items, list) or not 1 <= len(items) <= 12:
+            raise ValueError('请提供 1 至 12 个标注')
+
+        def anchor(row):
+            if not isinstance(row, dict) or ('id' in row) == ('point' in row):
+                raise ValueError('标注需指定对象编号或世界坐标')
+            if 'point' in row:
+                xy = row['point']
+                if ('pin' in row or not isinstance(xy, list) or len(xy) != 2 or
+                        not all(type(v) in (float, int) and math.isfinite(v) and abs(v) <= 2147483647 for v in xy)):
+                    raise ValueError('世界坐标需要有效的 [x,y]')
+                return dict(point=xy.copy())
+            if type(row['id']) is not int:
+                raise ValueError('对象编号需要整数')
+            entity = studio.scene.get(row['id'])
+            target = dict(id=row['id'])
+            if 'pin' in row:
+                if not any(p['name'] == row['pin'] for p in entity.get('pins', ())):
+                    raise ValueError('找不到指定的设备端口')
+                target['pin'] = row['pin']
+            return target
+
+        labels = []
+        for item in items:
+            target = anchor(item)
+            label = item.get('label')
+            severity = item.get('severity', 'info')
+            if (not isinstance(label, str) or not 1 <= len(label.strip()) <= 100
+                    or len(label) > 100 or not label.isprintable() or severity not in ('info', 'warning')):
+                raise ValueError('请用 1 至 100 个可见字符，级别为 info 或 warning')
+            if 'to' in item:
+                target['to'] = anchor(item['to'])
+            labels.append(dict(target, label=label, severity=severity))
+        handle = secrets.token_hex(12)
+        self.notes = dict(handle=handle, items=labels, until=monotonic()+120, revision=studio.revision)
+        return dict(handle=handle, count=len(labels), expiresIn=120)
 
     def active(self):
         self._expire()

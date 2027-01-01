@@ -25,7 +25,7 @@ function drawChanges(g, view, shapes) {
     if (view.layerHidden(view.byId[id] || after)) continue
     if (!before) outline(after, green, [6, 3], '+')
     else if (!after) outline(before, red, [3, 4], '−')
-    else if (before.nodes || after.nodes) {
+    else if (before.wire || after.wire) {
       outline(before, red, [3, 4], '−')
       outline(after, green, [8, 3], '+')
     } else {

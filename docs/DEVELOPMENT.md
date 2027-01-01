@@ -42,6 +42,10 @@ uv run python -m unittest discover -s tests -t . -v
 | 电路盒与常用组合 | `circuit_box.py`、`modules.py` |
 | 画布和截图 | `scene.py`、`web/view.js`、`web/art.js`、`renderer.py` |
 | 命令行和 MCP | `agent.py`、`Agent.cmd` |
+| 共享选区、活动、变更审阅 | `collaboration.py`、`agent_activity.py`、`changes.py`、`proposals.py`、`web/review.js`、`web/annotations.js` |
+| 操作和属性查询 | `operation_help.py`、`property_info.py` |
+
+在独立端口打开蓝图，固定一个选区。可用 `selection(details=true)` 获取编号及版本，`help(query="接线")` 查编辑操作，`properties(id=274, component="Pump", key="MaxFlow")` 查原版儒艮号水泵参数。用 `edit(impact=true)` 预演同一批操作，`propose` 提交审阅。玩家在编辑器处理后调用 `proposal_status(id=...)` 和 `history(details=true)` 核对结果。不要把 `selectionToken` 或提案编号当作授权凭据。
 
 ## 打包
 

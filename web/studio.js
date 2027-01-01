@@ -24,6 +24,7 @@ import { editCircuit } from './circuit-tools.js'
 import { call, changeScene, loadCatalog, waitForStudio, guard } from './client.js'
 import { gestures, tools } from './gestures.js'
 import { installReview } from './review.js'
+import { installAnnotations } from './annotations.js'
 import { imageDialog } from './textures.js'
 import { pickFile } from './import-files.js'
 import { importDialog, inspectCampaign, releaseCampaign } from './campaign.js'
@@ -119,6 +120,7 @@ let viewSequence = 0
 let selectionKey
 const pinButton = $('#agent-pin')
 const syncReview = windowId && installReview(app, windowId)
+const drawNotes = windowId && installAnnotations(app)
 function showPin({ pinned }) {
   pinButton.hidden = !pinned
   if (pinned) {
@@ -216,6 +218,7 @@ function draw() {
       const announce = announceLighting && !view.lightMap?.current(view)
       announceLighting = false
       view.draw(announce ? 0 : lightStatus.hidden ? Infinity : 10)
+      if (drawNotes) drawNotes()
       const preparing = view.lighting && (announce || !!view.lightMap?.pending)
       showLightStatus(preparing)
       const flowing = motion && (view.analysis?.animated || (!view.navigating && view.scrolling))
@@ -450,6 +453,7 @@ function cancel() {
     return
   }
   if (app.toolName !== 'select' || app.prefab) tool('select')
+  else if (app.dismissNotes?.()) return
   else if (view.mode !== 'design') mode('design')
   else select([])
 }
@@ -1243,6 +1247,7 @@ async function sync() {
       }
       if (windowId) await syncActivity(state)
       if (windowId) syncReview(state)
+      if (windowId) await app.syncNotes(state)
       await app.syncPreferences(state)
       if (same(state, app.scene) && app.scene.clipboard === lastClipboard) app.scene.clipboard = state.clipboard
       if (!same(state, app.scene) || state.catalogRevision !== app.scene.catalogRevision) {

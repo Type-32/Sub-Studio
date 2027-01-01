@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from xml.etree import ElementTree as ET
 
 import edits
@@ -837,6 +838,15 @@ class Studio:
             return dict(context, document=self.document, **self.history.read(args, self.scene, self.scope))
         if action == "selection":
             return self.collaboration.selection(self, args)
+        if action == "annotate":
+            return dict(context, **self.collaboration.annotate(self, args))
+        if action == "annotations":
+            self._guard(args)
+            notes = self.collaboration.annotations(self)
+            if not notes:
+                return context
+            return dict(context, handle=notes["handle"], items=notes["items"],
+                        remainingMs=max(0, int((notes["until"]-monotonic())*1000)))
         if action == "unpin":
             self._guard(args)
             pin = self.collaboration.pin

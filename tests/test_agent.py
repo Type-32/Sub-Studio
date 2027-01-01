@@ -270,6 +270,8 @@ class AgentTests(unittest.TestCase):
                                      label="核对拆线", **stamp(before))
             self.assertEqual(unavailable["state"], "unavailable")
             self.assertEqual((await call("proposal_status", id="unknown"))["state"], "expired")
+            note = await call("annotate", **stamp(before), items=[dict(id=274, pin="power_in", label="供电")])
+            self.assertTrue((await call("annotate", **stamp(before), clear=note["handle"]))["cleared"])
             self.assertEqual(stamp(before), stamp(await call("overview")))
             before = await self._turret_trial(call, before)
             records = await call("history", source="MCP", details=True)

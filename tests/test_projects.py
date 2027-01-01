@@ -448,6 +448,26 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(state["revision"], after["revision"])
         self.assertEqual(self.editor.root.get("requiredcontentpackages"), "Vanilla")
 
+    def test_note_lifetime_and_invalid_targets(self):
+        op = dict(op="add", kind="Hull", rect=[0, 0, 32, 32])
+        n = self.call("edit", operations=[op], dryRun=False)["result"]["created"][0]
+        item = dict(id=n, label="舱室")
+        first = self.call("annotate", items=[item])
+        for invalid in ([], [item]*13, [dict(item, id=999)], [dict(item, pin="invalid")],
+                        [dict(point=[1, float("inf")], label="x")], [dict(item, label="x"*101)]):
+            with self.assertRaises(ValueError):
+                self.call("annotate", items=invalid)
+        self.assertEqual(self.call("annotations")["handle"], first["handle"])
+        second = self.call("annotate", items=[dict(point=[0, 0], label="中心")])
+        self.assertFalse(self.call("annotate", clear=first["handle"])["cleared"])
+        self.assertEqual(self.call("annotations")["handle"], second["handle"])
+        self.editor.collaboration.notes["until"] = 0
+        self.assertNotIn("items", self.call("annotations"))
+        self.call("annotate", items=[item])
+        self.call("edit", operations=[dict(op="remove", ids=[n])], dryRun=False)
+        self.assertNotIn("items", self.call("annotations"))
+        self.assertEqual(len(self.editor.undo_list), 2)
+
     def test_review_race_receipts_and_one_undo(self):
         from concurrent.futures import ThreadPoolExecutor
         for window in ("a", "b"):
