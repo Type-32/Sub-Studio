@@ -8,8 +8,8 @@ internal sealed class DesktopUpdates : IDisposable
     readonly HttpClient client = ReleaseFeed.CreateClient();
     readonly System.Windows.Forms.Timer repeat = new() { Interval = (int)TimeSpan.FromHours(6).TotalMilliseconds };
     readonly string setting = Path.Combine(EditorService.Data, "updates.txt");
-    static readonly string Pending = Path.Combine(AppContext.BaseDirectory, ".substudio-pending.zip");
-    readonly bool portable = UpdatePackage.Portable(AppContext.BaseDirectory);
+    static readonly string Pending = Path.Combine(UpdatePackage.Home, ".substudio-pending.zip");
+    readonly bool portable = UpdatePackage.Portable(UpdatePackage.Home);
     readonly Action<string> send;
     CancellationTokenSource? request;
     Task work = Task.CompletedTask;

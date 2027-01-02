@@ -16,7 +16,7 @@ internal static class UpdatePackage
     const string StartupEvent = "SubStudio.Startup.";
     static EventWaitHandle? startup;
     internal static bool AwaitingStartup => startup != null;
-    static readonly string Home = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+    internal static readonly string Home = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory));
     static readonly string[] Required = [Exe, "Agent.cmd", "app/server.py", "app/agent.py", "app/installation.py",
         "app/studio.py", "app/renderer.py", "app/web/index.html", "app/web/studio.js", "app/runtime/python.exe",
         "app/campaign_import.py", "app/save_reader.py"];
@@ -25,6 +25,10 @@ internal static class UpdatePackage
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     static bool Linked(string path) => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+
+    internal static bool RunsFrom(Process process, string executable) =>
+        process.MainModule?.FileName is string file &&
+        string.Equals(Path.GetFullPath(file), executable, StringComparison.OrdinalIgnoreCase);
 
     internal static bool Portable(string root) =>
         !File.Exists(Path.Combine(root, "server.py")) && !Directory.Exists(Path.Combine(root, ".git")) &&
@@ -325,7 +329,7 @@ internal static class UpdatePackage
             int id = OwnerId(root, stage);
             if (id == 0) return true;
             using var parent = Process.GetProcessById(id);
-            if (!string.Equals(parent.MainModule?.FileName, exe, StringComparison.OrdinalIgnoreCase)) return true;
+            if (!RunsFrom(parent, exe)) return true;
             var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(root.ToUpperInvariant())));
             using var gate = new Mutex(true, "SubStudio.Update." + key, out var acquired);
             if (!acquired) return true;
@@ -384,8 +388,7 @@ internal static class UpdatePackage
             try
             {
                 using var process = Process.GetProcessById(pid);
-                if (!string.Equals(process.MainModule?.FileName, Path.Combine(stage, Helper), StringComparison.OrdinalIgnoreCase) ||
-                    !process.WaitForExit(120000)) return;
+                if (!RunsFrom(process, Path.Combine(stage, Helper)) || !process.WaitForExit(120000)) return;
             }
             catch (ArgumentException) { }
             Cleanup(stage);

@@ -168,6 +168,17 @@ class UpdatePackageTests(unittest.TestCase):
         self.execute("restart")
         self.check_installed(restarted=True)
 
+    def test_install_from_short_path(self):
+        import win32api
+
+        alias = Path(win32api.GetShortPathName(str(self.home)))
+        if alias == self.home.resolve():
+            self.skipTest("当前卷未生成短文件名。")
+        self.home = alias
+        self.package()
+        self.execute("restart")
+        self.check_installed(restarted=True)
+
     def test_install_on_exit_without_reopening(self):
         (self.home / "app/自建/设备.xml").chmod(stat.S_IREAD)
         self.package()

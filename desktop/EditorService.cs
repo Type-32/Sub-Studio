@@ -12,8 +12,8 @@ internal sealed class EditorService(Uri address) : IDisposable
     internal bool StartedHere { get; private set; }
     internal static readonly string Data = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SubStudio");
-    static readonly string Home = File.Exists(Path.Combine(AppContext.BaseDirectory, "app", "server.py"))
-        ? Path.Combine(AppContext.BaseDirectory, "app") : AppContext.BaseDirectory;
+    static readonly string Home = File.Exists(Path.Combine(UpdatePackage.Home, "app", "server.py"))
+        ? Path.Combine(UpdatePackage.Home, "app") : UpdatePackage.Home;
 
     static string ServiceId()
     {
@@ -71,7 +71,7 @@ internal sealed class EditorService(Uri address) : IDisposable
     {
         string bundled = Path.Combine(Home, "runtime", "python.exe");
         if (File.Exists(bundled)) return bundled;
-        if (Home != AppContext.BaseDirectory)
+        if (Home != UpdatePackage.Home)
             throw new FileNotFoundException("缺少内置运行环境，请完整解压 SubStudio 压缩包。");
         string runtime = Path.Combine(Data, "runtime");
         string python = Path.Combine(runtime, "Scripts", "python.exe");
@@ -128,8 +128,7 @@ internal sealed class EditorService(Uri address) : IDisposable
                 if (process.Id == except) continue;
                 try
                 {
-                    if (string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
-                        return true;
+                    if (UpdatePackage.RunsFrom(process, executable)) return true;
                 }
                 catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
             }
@@ -143,7 +142,7 @@ internal sealed class EditorService(Uri address) : IDisposable
         string python = Path.Combine(Home, "runtime", "python.exe");
         if (health?.Service != "SubStudio" || health.Installation != ServiceId())
             throw new InvalidOperationException("编辑服务已变化，请重新打开 SubStudio。");
-        if (IsRunning(Application.ExecutablePath, Environment.ProcessId))
+        if (IsRunning(Path.GetFullPath(Application.ExecutablePath), Environment.ProcessId))
             throw new InvalidOperationException("请先关闭其他 SubStudio 窗口。");
         if (IsRunning(python, health.Pid))
             throw new InvalidOperationException("请先断开正在使用这份 SubStudio 的 MCP 连接。");
