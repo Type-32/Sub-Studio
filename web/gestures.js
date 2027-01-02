@@ -1,4 +1,6 @@
-import { drawRouting } from './routing.js'
+import { drawRouting, wireGuides } from './routing.js'
+import { wireOriginPoint } from './wiring.js'
+import { wirePointAt } from './wire-grid.js'
 import { unpack } from './inventory.js'
 import { dropFile } from './import-files.js'
 import { $, toast } from './ui.js'
@@ -318,6 +320,7 @@ export function gestures(app) {
     }
     if (guides?.length) drawSnapGuides(g, view, guides)
     if (drag?.type === 'node') {
+      wireGuides(g, view, pointer)
       const nodes = view.byId[drag.id].nodes.map((p, i) => (i === drag.index ? drag.world : p))
       for (let i = 1; i < nodes.length; i++) line(g, view.screen(...nodes[i - 1]), view.screen(...nodes[i]), color, 2)
     }
@@ -363,16 +366,32 @@ export function gestures(app) {
     g.restore()
   }
   function updatePointer(ev) {
-    cursor = { clientX: ev.clientX, clientY: ev.clientY, altKey: ev.altKey, shiftKey: ev.shiftKey }
+    cursor = { clientX: ev.clientX, clientY: ev.clientY, altKey: ev.altKey, shiftKey: ev.shiftKey, ctrlKey: ev.ctrlKey }
     pointer = pos(ev)
-    pointer.world = snap(pworld(ev), ev)
+    const raw = pworld(ev)
+    const start = app.connecting
+    if (start || drag?.type === 'node') {
+      const wire = start ? null : view.byId[drag.id]
+      const { point, guides } = wirePointAt(view, raw, {
+        previous: start ? start.nodes.at(-1) ?? wireOriginPoint(view, start) : wire?.nodes[drag.index - 1],
+        next: wire?.nodes[drag.index + 1],
+        ignore: start?.wireId ?? wire?.id,
+        settings: app.snapSettings,
+        active: app.snap && !ev.altKey,
+        straight: !!start && ev.shiftKey && !ev.altKey,
+      })
+      pointer.world = point
+      pointer.guides = guides
+    } else pointer.world = snap(raw, ev)
     pointer.snapped = snapGrid(ev)
-    pointer.shiftKey = ev.shiftKey
+    pointer.bend = ev.shiftKey || (start && ev.ctrlKey)
     const key = app.dragItem?.key || app.prefab
     if (key && app.catalog.prefabs[key] && (!drag || drag.type === 'place')) {
       pointer.drop = placement(key, ev, view.byId[app.dragItem?.id])
     }
-    const [x, y] = pworld(ev).map(Math.round)
+    const [x, y] = start || drag?.type === 'node'
+      ? pointer.world.map((v) => +v.toFixed(2))
+      : raw.map(Math.round)
     $('#pointer').textContent = 'X ' + x + '   Y ' + y
   }
   function reset() {
@@ -529,10 +548,11 @@ export function gestures(app) {
       } else cycle = null
       if (tool === 'wire' && !devices) {
         const obj = deviceTarget(app, hits)
-        if (obj && !ev.shiftKey) {
+        if (obj && !pointer.bend) {
           openDevice(app, obj)
         } else if (app.connecting) {
-          app.connecting.nodes.push(d.start)
+          const previous = app.connecting.nodes.at(-1) || wireOriginPoint(view, app.connecting)
+          if (d.start[0] !== previous[0] || d.start[1] !== previous[1]) app.connecting.nodes.push(d.start)
           app.draw()
         } else if (e?.wire) {
           app.tool('select')
@@ -856,6 +876,7 @@ export function gestures(app) {
       if (!app.scene || ev.isComposing || document.querySelector('dialog[open]')) return
       if (
         snapOptions.matches(':popover-open') ||
+        $('#update-panel').matches(':popover-open') ||
         $('#arrange-options')?.matches(':popover-open') ||
         (ev.target.id === 'snap-settings' && [' ', 'Enter'].includes(ev.key))
       )
@@ -870,7 +891,9 @@ export function gestures(app) {
         }
         return
       }
-      if (ev.key === 'Alt' && !ev.repeat && cursor && (drag?.type === 'move' || app.prefab))
+      if (!ev.repeat && cursor && (app.connecting || drag?.type === 'node') && ['Alt', 'Shift', 'Control'].includes(ev.key))
+        pointerMove({ ...cursor, altKey: ev.altKey, shiftKey: ev.shiftKey, ctrlKey: ev.ctrlKey })
+      else if (ev.key === 'Alt' && !ev.repeat && cursor && (drag?.type === 'move' || app.prefab))
         pointerMove({ ...cursor, altKey: true })
       const menu = $('#popup')
       if (!menu.hidden) {
@@ -988,6 +1011,7 @@ export function gestures(app) {
       if (key === 'backspace' && app.connecting) {
         ev.preventDefault()
         app.connecting.nodes.pop()
+        if (cursor) pointerMove(cursor)
         app.draw()
         return
       }
@@ -1026,7 +1050,8 @@ export function gestures(app) {
       if (a) {
         ev.preventDefault()
         if (!ev.repeat) await app.action(a)
-        if (a === 'snap' && cursor && (drag?.type === 'move' || app.prefab)) pointerMove(cursor)
+        if (a === 'snap' && cursor && (drag?.type === 'move' || drag?.type === 'node' || app.connecting || app.prefab))
+          pointerMove(cursor)
         return
       }
       const tool = Object.keys(tools).find((k) => tools[k][2]?.toLowerCase() === key)
@@ -1053,7 +1078,9 @@ export function gestures(app) {
       boxModifiers(ev)
       app.draw()
     }
-    if (ev.key === 'Alt' && cursor && (drag?.type === 'move' || app.prefab))
+    if (cursor && (app.connecting || drag?.type === 'node') && ['Alt', 'Shift', 'Control'].includes(ev.key))
+      pointerMove({ ...cursor, altKey: ev.altKey, shiftKey: ev.shiftKey, ctrlKey: ev.ctrlKey })
+    else if (ev.key === 'Alt' && cursor && (drag?.type === 'move' || app.prefab))
       pointerMove({ ...cursor, altKey: false })
     if (ev.key === ' ') {
       space = false

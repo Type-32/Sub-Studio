@@ -18,10 +18,13 @@ from edits import (
     _get,
     _use_saved_values,
     describe,
+    door_axis,
     effective_rect,
     linked_gap,
     links,
     prefab_resets,
+    wire_anchors,
+    wire_grid,
 )
 
 _PREFAB_LIGHT_FIELDS = _PREFAB_FIELDS["lightcomponent"] | {"lightoffset", "alphablend"}
@@ -407,6 +410,8 @@ class Scene:
         self._local = {}
         self._load(previous)
         self._relate()
+        self.wire_grid = self._wire_grid()
+        self._wire_anchors(self.entities)
         self._diagnose()
         from blueprint_checks import check
 
@@ -429,6 +434,7 @@ class Scene:
                         name=local.name,
                         pos=numbers(child.get("pos", "0,0")),
                         bounds=local.bounds,
+                        wireGrid=local.wire_grid,
                         entities=list(local.entities.values()),
                         issues=local.issues,
                         unimportantIssues=local.unimportant_issues,
@@ -550,6 +556,28 @@ class Scene:
         else:
             entity["room"] = room_id
 
+    def _wire_grid(self):
+        return wire_grid(e["nodes"] for e in self.entities.values() if e.get("nodes") and "parent" not in e)
+
+    def _wire_anchors(self, ids):
+        def nodes_for(wire):
+            e = self.entities.get(wire)
+            if e and "parent" not in e:
+                return e.get("nodes")
+
+        for n in ids:
+            e = self.entities[n]
+            if not e.get("pins"):
+                continue
+            door = door_axis(self.elements[n], self.catalog.prefabs.get(e["key"], {}))
+            anchor, by_pin = wire_anchors(e["rect"], e["pins"], self.wire_grid, door, nodes_for)
+            row = self.entities[n] = e.copy()
+            row["wireAnchor"] = anchor
+            if by_pin:
+                row["wireAnchors"] = by_pin
+            else:
+                row.pop("wireAnchors", None)
+
     def _geometry_edit(self, root):
         from crew_paths import door_settings
 
@@ -562,6 +590,8 @@ class Scene:
         scene.elements = self.elements.copy()
         scene.entities = self.entities.copy()
         scene._local = self._local.copy()
+        anchors = set()
+        changed_bends = False
         for original, element in zip(self.root, root, strict=True):
             if element is original:
                 continue
@@ -597,8 +627,15 @@ class Scene:
             row["attrs"] = element.attrib
             if row.get("nodes"):
                 row["rect"] = _wire_bounds(row["nodes"])
+                anchors.update(ep["id"] for ep in row.get("endpoints", ()))
+                changed_bends |= old["nodes"][1:-1] != row["nodes"][1:-1]
             elif not row.get("wire"):
                 scene._assign_room(row, row["rect"])
+                if row.get("pins"):
+                    anchors.add(n)
+        if changed_bends:
+            scene.wire_grid = scene._wire_grid()
+        scene._wire_anchors(anchors if scene.wire_grid == self.wire_grid else scene.entities)
         scene.bounds = union(scene._bounds())
         return scene
 
@@ -721,6 +758,7 @@ class Scene:
             kind=self.kind,
             counts=dict(self.types),
             bounds=self.bounds,
+            wireGrid=self.wire_grid,
             monitorBounds=self.monitor_bounds,
             issues=self.issues,
             unimportantIssues=self.unimportant_issues,
@@ -748,6 +786,7 @@ class Scene:
             display=self.display,
             kind=self.kind,
             bounds=self.bounds,
+            wireGrid=self.wire_grid,
             counts=self.types,
             rooms=[
                 dict(

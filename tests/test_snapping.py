@@ -152,7 +152,10 @@ class SnapCanvasTests(unittest.TestCase):
         panel = p.locator("#snap-options:popover-open")
         trigger.click()
         panel.wait_for()
-        self.assertEqual(panel.locator("input[type=checkbox]").count(), 6)
+        self.assertCountEqual(
+            panel.locator("input[type=checkbox]").evaluate_all("rows => rows.map(r => r.name)"),
+            ["grid", "edges", "centers", "equal", "surfaces", "wires", "distances"],
+        )
         self.assertEqual(trigger.get_attribute("aria-expanded"), "true")
         option = panel.locator("[name=surfaces]")
         option.hover()
@@ -161,6 +164,9 @@ class SnapCanvasTests(unittest.TestCase):
         self.assertIn("舱壁", tip.inner_text())
         option.uncheck()
         self.assertFalse(tip.count())
+        wires = panel.locator("[name=wires]")
+        self.assertTrue(wires.is_checked())
+        wires.uncheck()
         slider = panel.locator("[name=tolerance]")
         slider.focus()
         p.keyboard.press("ArrowRight")
@@ -171,9 +177,11 @@ class SnapCanvasTests(unittest.TestCase):
         self.wait_for_workspace(p)
         trigger.click()
         self.assertFalse(option.is_checked())
+        self.assertFalse(wires.is_checked())
         self.assertEqual(slider.input_value(), "7")
         panel.locator("button").click()
         self.assertTrue(option.is_checked())
+        self.assertTrue(wires.is_checked())
         self.assertEqual(slider.input_value(), "6")
         self.board.click(position={"x": 50, "y": 75})
         self.assertFalse(panel.count())

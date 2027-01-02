@@ -1,6 +1,7 @@
 import { color } from './art.js'
-import { center } from './view.js'
 import { clamp } from './math.js'
+import { wireAnchor, wireOriginPoint } from './wiring.js'
+import { wireOrigin, wireStep } from './wire-grid.js'
 
 function wireTint(app, key, wireEntity) {
   const attrs = wireEntity?.attrs
@@ -21,10 +22,10 @@ export function wireColor(app, key, wireEntity) {
 }
 
 function snapGrid(g, view, [x, y]) {
-  const spacing = view.step * view.zoom
-  const pitch = spacing * 2 ** Math.max(0, Math.ceil(Math.log2(10 / spacing)))
+  const spacing = wireStep(view) * view.zoom
+  const pitch = spacing * 2 ** Math.max(0, Math.ceil(Math.log2(6 / spacing)))
   const radius = Math.min(7 * pitch, 200, view.w / 3, view.h / 3)
-  const [ox, oy] = view.screen(0, 0)
+  const [ox, oy] = view.screen(...wireOrigin(view))
   g.save()
   g.strokeStyle = '#d8e8fa'
   g.lineWidth = clamp(2.2 * view.zoom, 1.2, 3.5)
@@ -47,6 +48,26 @@ function snapGrid(g, view, [x, y]) {
   }
   lines(ox, x, true)
   lines(oy, y, false)
+  g.restore()
+}
+
+export function wireGuides(g, view, pointer) {
+  if (!pointer) return
+  const pos = view.screen(...pointer.world)
+  if (pointer.snapped) snapGrid(g, view, pos)
+  if (!pointer.guides?.length) return
+  g.save()
+  g.lineWidth = 1.6
+  g.strokeStyle = '#74eff8'
+  g.setLineDash([6, 4])
+  for (const guide of pointer.guides) {
+    g.beginPath()
+    g.moveTo(...view.screen(...guide.from))
+    g.lineTo(...view.screen(...guide.to))
+    g.stroke()
+  }
+  g.setLineDash([])
+  g.strokeRect(pos[0] - 8, pos[1] - 8, 16, 16)
   g.restore()
 }
 
@@ -102,16 +123,17 @@ export function drawRouting(g, app, pointer) {
   const prefab = app.catalog.prefabs[route.wire]
   const rgba = wireTint(app, route.wire, wire)
   const edge = Math.max(...rgba.slice(0, 3)) < 110 ? '#99abb6' : '#04090d'
-  const points = [route.origin || center(source.rect), ...route.nodes].map((p) => view.screen(...p))
-  const hover = pointer ? view.byId[view.hover] : app.device?.pane === 'pins' && view.byId[app.device.id]
-  const target = !pointer?.shiftKey && hover?.pins?.length && hover.id !== source.id ? hover : null
+  const points = [wireOriginPoint(view, route), ...route.nodes].map((p) => view.screen(...p))
+  const pin = !pointer && document.querySelector('[data-entity][data-pin]:not(:disabled):hover')?.dataset
+  const hover = pointer ? view.byId[view.hover] : pin ? view.byId[pin.entity] : app.device?.pane === 'pins' && view.byId[app.device.id]
+  const target = !pointer?.bend && hover?.pins?.length && hover.id !== source.id ? hover : null
   g.save()
   if (target) {
-    points.push(view.screen(...center(target.rect)))
+    points.push(view.screen(...wireAnchor(target, pin?.pin)))
     highlightTarget(g, view, target)
   } else if (pointer) {
     points.push(view.screen(...pointer.world))
-    if (pointer.snapped) snapGrid(g, view, points.at(-1))
+    wireGuides(g, view, pointer)
   }
   cable(g, view, points, hex(rgba), edge)
   if (pointer && prefab) {

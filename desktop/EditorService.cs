@@ -8,7 +8,8 @@ namespace SubStudio;
 
 internal sealed class EditorService(Uri address) : IDisposable
 {
-    sealed record Health(string Service, string? Installation);
+    sealed record Health(string Service, string? Installation, int Pid);
+    internal bool StartedHere { get; private set; }
     internal static readonly string Data = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SubStudio");
     static readonly string Home = File.Exists(Path.Combine(AppContext.BaseDirectory, "app", "server.py"))
@@ -106,6 +107,7 @@ internal sealed class EditorService(Uri address) : IDisposable
         string python = await PreparePythonAsync(progress);
         progress("正在连接蓝图编辑服务…");
         using var process = Process.Start(Command(python, "-E", "-s", "-B", "-X", "utf8", "server.py", "--idle", "600"))!;
+        StartedHere = true;
         var elapsed = Stopwatch.StartNew();
         while (elapsed.Elapsed < TimeSpan.FromSeconds(30))
         {
@@ -115,6 +117,54 @@ internal sealed class EditorService(Uri address) : IDisposable
                 throw new InvalidOperationException($"蓝图编辑服务退出（退出码 {process.ExitCode}）。请在 {Home} 目录打开 PowerShell，运行以下命令查看原因。\n\n& \"{python}\" -B -X utf8 server.py --idle 600");
         }
         throw new TimeoutException($"在 30 秒内未能连接 {address}。请检查本地服务和端口。");
+    }
+
+    static bool IsRunning(string executable, int except)
+    {
+        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(executable)))
+        {
+            using (process)
+            {
+                if (process.Id == except) continue;
+                try
+                {
+                    if (string.Equals(process.MainModule?.FileName, executable, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            }
+        }
+        return false;
+    }
+
+    internal async Task<Process> CheckUpdateAsync()
+    {
+        var health = await client.GetFromJsonAsync<Health>("health");
+        string python = Path.Combine(Home, "runtime", "python.exe");
+        if (health?.Service != "SubStudio" || health.Installation != ServiceId())
+            throw new InvalidOperationException("编辑服务已变化，请重新打开 SubStudio。");
+        if (IsRunning(Application.ExecutablePath, Environment.ProcessId))
+            throw new InvalidOperationException("请先关闭其他 SubStudio 窗口。");
+        if (IsRunning(python, health.Pid))
+            throw new InvalidOperationException("请先断开正在使用这份 SubStudio 的 MCP 连接。");
+        return Process.GetProcessById(health.Pid);
+    }
+
+    internal async Task StopForUpdateAsync()
+    {
+        using var process = await CheckUpdateAsync();
+        var installation = ServiceId();
+        for (var retry = 0; ; retry++)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "api/update/exit");
+            request.Headers.Add("X-SubStudio-Installation", installation);
+            using var response = await client.SendAsync(request);
+            if (response.StatusCode == System.Net.HttpStatusCode.NoContent) break;
+            if (response.StatusCode != System.Net.HttpStatusCode.Conflict || retry >= 4)
+                throw new InvalidOperationException("编辑服务仍在使用，请稍后重试。");
+            await Task.Delay(175);
+        }
+        await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
     }
 
     public void Dispose() => client.Dispose();

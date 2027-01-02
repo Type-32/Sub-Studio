@@ -19,10 +19,13 @@ export function importDialog() {
     `
     <div class="import-choices">
       <button type="button" id="choose-file">
-        ${icon('file', 23)}<span><b>选择文件</b><small>.sub / .save</small></span>${icon('chevron-right')}
+        ${icon('file', 23)}<span><b>选择文件</b><small>.sub / .save / .xml</small></span>${icon('chevron-right')}
       </button>
       <button type="button" id="choose-folder">
         ${icon('folder-open', 23)}<span><b>选择存档文件夹</b><small>仅限一份 .save</small></span>${icon('chevron-right')}
+      </button>
+      <button type="button" id="choose-assembly" data-action="game-assemblies">
+        ${icon('boxes', 23)}<span><b>从游戏导入组合</b><small>原版 · 本地 Mod · 创意工坊</small></span>${icon('chevron-right')}
       </button>
     </div>`,
     `<span class="import-note">单人和联机存档均可以w</span><i class="spacer"></i>${cancel}`,

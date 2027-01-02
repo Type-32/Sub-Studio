@@ -7,6 +7,7 @@ import { center, clamp, rotate } from './math.js'
 import { layoutContext, layoutOverlay } from './layout-overlay.js'
 import { analyzeCoverage, mountChoices } from './coverage.js'
 import { wireView } from './wire-focus.js'
+import { wireOrigin, wireStep } from './wire-grid.js'
 
 export { center }
 export const inside = ([x, y, w, h], a, b, pad = 0) =>
@@ -181,6 +182,9 @@ export class View {
       this.w / this.zoom,
       this.h / this.zoom,
     ]
+  }
+  get activeStep() {
+    return this.mode === 'wires' ? wireStep(this) : this.step
   }
   screen(x, y) {
     return [(x - this.cx) * this.zoom + this.w / 2, (this.cy - y) * this.zoom + this.h / 2]
@@ -371,15 +375,18 @@ export class View {
     g.fillRect(0, 0, w, h)
     if (this.mode === 'clean' || !this.grid) return
     const [ox, oy] = this.screen(0, 0)
-    const step = 16 * Math.pow(2, Math.ceil(Math.log2(15 / (16 * z)))) * z
+    const wiring = this.mode === 'wires'
+    const [gx, gy] = wiring ? this.screen(...wireOrigin(this)) : [ox, oy]
+    const pitch = (wiring ? wireStep(this) : 16) * z
+    const step = pitch * 2 ** (wiring ? Math.max(0, Math.ceil(Math.log2(6 / pitch))) : Math.ceil(Math.log2(15 / pitch)))
     for (let i = 0; i < 2; i++) {
       const d = step * (i ? 4 : 1)
       g.beginPath()
-      for (let x = ox % d; x < w; x += d) {
+      for (let x = gx % d; x < w; x += d) {
         g.moveTo(Math.round(x) + 0.5, 0)
         g.lineTo(Math.round(x) + 0.5, h)
       }
-      for (let y = oy % d; y < h; y += d) {
+      for (let y = gy % d; y < h; y += d) {
         g.moveTo(0, Math.round(y) + 0.5)
         g.lineTo(w, Math.round(y) + 0.5)
       }

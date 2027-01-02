@@ -39,7 +39,9 @@ uv run python -m unittest discover -s tests -t . -v
 | 打开、保存、导出 | `studio.py`、`blueprint.py` |
 | 读取原版和 Mod | `catalog.py`、`mod_loader.py` |
 | 编辑和撤销 | `edits.py`、`changes.py`、`studio.py` |
-| 电路盒与常用组合 | `circuit_box.py`、`modules.py` |
+| 电路盒与物品组合 | `circuit_box.py`、`modules.py`、`assemblies.py` |
+| 接线网格与线端 | `edits.py`、`scene.py`、`web/wire-grid.js` |
+| 桌面更新 | `desktop/ReleaseFeed.cs`、`desktop/DesktopUpdates.cs`、`desktop/UpdatePackage.cs` |
 | 画布和截图 | `scene.py`、`web/view.js`、`web/art.js`、`renderer.py` |
 | 命令行和 MCP | `agent.py`、`Agent.cmd` |
 
@@ -53,3 +55,5 @@ uv run python -m unittest discover -s tests -t . -v
 ```
 
 新增 Python 运行模块时同步更新 [Package.ps1](../desktop/Package.ps1) 的 `$modules`。新增资源时检查脚本中的 `web` 与 `vendor` 文件清单。解压后用包里的 `SubStudio.exe` 和 `Agent.cmd` 分别验证。
+
+发布时让 `pyproject.toml`、`uv.lock` 和 `desktop/SubStudio.csproj` 使用相同版本。GitHub 正式版标签使用 `v主版本.次版本.修订号`，上传 `SubStudio-win-x64.zip` 后核对附件的 SHA-256。独立版从 GitHub 检查更新，安装前核验压缩包、程序版本和 `app/.package-files`。源码目录只允许另存发行包。

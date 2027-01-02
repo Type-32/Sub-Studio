@@ -67,7 +67,7 @@ INSTRUCTIONS = (
     "用 transform 同时旋转或缩放整组选区，内部电线的节点和炮塔射界随选区变换。"
     "通过 search、inspect 定位对象，使用稳定的整数 ID 编辑。"
     "跨蓝图复制先用 copy_selection 冻结选区，切换到目标蓝图后，用新版本和原 clipboard.token 预演 paste。"
-    "用 module 保存或插入常用组合，保留内部接线、库存和贴图。save、insert、delete 默认预演。"
+    "用 module 保存或插入常用组合。module(action='list',source='game') 查游戏组合，传 assemblyKey 预览或插入。"
     "向容器补货先查 slot_capacity，再用 stock 新建一叠或 contain 移动已有物品。"
     "预览其他蓝图时先查 library，再将蓝图库中的 key 传给 snapshot，不会切换当前文档。"
     "添加部件前可以先查 prefabs，再将候选 key 传给 snapshot(mode='palette',keys=[...]) 查看实物。"
@@ -202,6 +202,11 @@ def schema():
             "guide": "组合保留内部接线、库存、贴图和相对位置，externalWires 是排除的外接线数量。写入需传 dryRun=false，删除还需要预演返回的 module.token。",
             "save": {"action": "module_save", **stamp, "name": "水泵控制", "ids": [240, 267], "description": "按钮与水泵"},
             "list": {"action": "module_list"},
+            "game": {"action": "module_list", "source": "game", "q": "气闸"},
+            "file": {"action": "module_list", "path": "物品组合.xml"},
+            "assemblyPreview": {"action": "snapshot", "assemblyKey": "<items[].key>", "mode": "design"},
+            "import": {"action": "module_import", **stamp, "path": "物品组合.xml", "name": "自动舱门", "dryRun": True},
+            "gameInsert": {"action": "module_insert", **stamp, "assemblyKey": "<items[].key>", "token": "<items[].token>", "x": 480, "y": -160},
             "get": {"action": "module_get", "name": "水泵控制"},
             "preview": {"action": "snapshot", "mode": "wires", "module": "水泵控制"},
             "insert": {"action": "module_insert", **stamp, "name": "水泵控制", "x": 480, "y": -160, "dryRun": True},
@@ -245,6 +250,7 @@ def schema():
             ],
         },
         "design": {
+            "wiring": "wireGrid 是当前艇 8 像素接线网格的横纵偏移。inspect 返回 wireAnchor，端口有独立落点时用 wireAnchors[端口名]。沿旧线布线请保留原始坐标，via 指定折点，nodes 指定完整路径。",
             "coverage": {"action":"analyze","mode":"coverage","image":False},
             "trial": {"action":"analyze","mode":"coverage","hypothetical":{"2":"coilgun"},"image":False},
             "trace": {"action":"analyze","mode":"trace","ids":[274],"pin":"power_in","image":False},
@@ -331,7 +337,34 @@ def _campaign_save(path):
     raise ValueError("请选中一份存档")
 
 
+def _assembly_file(path):
+    from modules import LIMIT
+
+    source = _file(path, ".xml")
+    if not source.is_file():
+        raise ValueError("请选择游戏物品组合 XML 文件。")
+    with source.open("rb") as stream:
+        raw = stream.read(LIMIT + 1)
+    if len(raw) > LIMIT:
+        raise ValueError("组合文件超过 64 MiB。")
+    return {"data": base64.b64encode(raw).decode("ascii"), "filename": source.name}
+
+
 def _prepare_transfer(data):
+    if data["action"] in ("module_delete", "module_save") and "path" in data:
+        raise ValueError("请用 import 导入物品组合，游戏文件只读。")
+    if data["action"] in ("module_list", "module_get", "module_import", "module_insert") and "path" in data:
+        data.update(_assembly_file(data.pop("path")))
+    if data["action"] == "snapshot" and "assemblyPath" in data:
+        data.update(_assembly_file(data.pop("assemblyPath")))
+    if isinstance(data.get("operations"), list):
+        operations = data["operations"].copy()
+        for i, op in enumerate(operations):
+            if isinstance(op, dict) and op.get("op") == "paste" and "assemblyPath" in op:
+                item = op.copy()
+                item.update(_assembly_file(item.pop("assemblyPath")))
+                operations[i] = item
+        data["operations"] = operations
     if data["action"] in ("import", "texture") and "path" in data:
         extensions = TEXTURES if data["action"] == "texture" else (".sub",)
         source = _file(data.pop("path"), *extensions)
@@ -534,8 +567,9 @@ class Client:
             async with self.lock:
                 await self._ready()
                 return await asyncio.to_thread(self._extract_submarine, source, destination)
-        if action == "snapshot" and ("key" in data or "module" in data):
-            if ("key" in data and "module" in data) or "operations" in data or data.get("mode") == "palette":
+        if action == "snapshot":
+            sources = sum(("key" in data, "module" in data, "assemblyKey" in data or "assemblyPath" in data))
+            if sources > 1 or (sources and ("operations" in data or data.get("mode") == "palette")):
                 raise ValueError("请单独预览蓝图库文件或组合。")
         readonly = {
             "settings",
@@ -565,7 +599,7 @@ class Client:
             or (action == "save_options" and any(k in data for k in ("ship", "harbor", "description")))
         ):
             _stamp(data)
-        if action in ("edit", "generate", "save_options", "module_save", "module_insert", "module_delete") and not isinstance(
+        if action in ("edit", "generate", "save_options", "module_save", "module_insert", "module_import", "module_delete") and not isinstance(
             data.setdefault("dryRun", True), bool
         ):
             raise ValueError("dryRun 应为布尔值。使用 true 预演，false 提交。")
@@ -797,7 +831,7 @@ def mcp_server():
             "circuit 用 ids=[电路盒 ID] 查看内部元件、端口和接线。可带 operations 预演，rect 使用盒内坐标。\n"
             "agent 或 design 单选炮塔时显示射界，turretArc.pivot 为转轴游戏坐标，handles 为各手柄的截图像素坐标。\n"
             "lighting=true 显示编辑器灯光预览。lightTime 为闪烁和脉冲取样时间（秒），默认 0。\n"
-            "key 可指定蓝图库文件，module 可按名称预览常用组合。预览时保留当前文档。\n"
+            "key 预览蓝图，module 预览保存的组合，assemblyKey 预览游戏组合。手动 XML 传 assemblyPath，含多个组合时同时传 assemblyKey。预览保留当前文档。\n"
             "palette 用 keys 传 1 至 24 个 prefabs 搜索结果的 key，对照部件实物，无需提前放置。\n"
             "可传入 operations 和当前 session、revision 预览修改并返回变更及新增问题，不写入会话。"
         ),
@@ -809,6 +843,9 @@ def mcp_server():
         hypothetical: dict[str, str] | None = None,
         key: str | None = None,
         module: str | None = None,
+        assemblyKey: str | None = None,
+        assemblyPath: str | None = None,
+        token: str | None = None,
         keys: list[str] | None = None,
         rect: list[float] | None = None,
         annotate: list[int] | None = None,
@@ -833,6 +870,9 @@ def mcp_server():
                     hypothetical=hypothetical,
                     key=key,
                     module=module,
+                    assemblyKey=assemblyKey,
+                    assemblyPath=assemblyPath,
+                    token=token,
                     keys=keys,
                     rect=rect,
                     annotate=annotate,
@@ -880,7 +920,7 @@ def mcp_server():
 
     @app.tool(annotations=change, description=(
         "读取编辑器偏好和默认值。传 changes 时仅更新指定的项并记住设置，需要当前 session 和 revision。"
-        "例如 {\"snapping\":{\"tolerance\":6},\"arrange\":{\"basis\":\"gaps\"},\"circuit\":{\"columnGap\":32}}。"
+        "例如 {\"snapping\":{\"tolerance\":6,\"wires\":true},\"arrange\":{\"basis\":\"gaps\"},\"circuit\":{\"columnGap\":32}}。"
         "设备或元件的属性用 edit 的 set。"
     ))
     async def editor_settings(
@@ -1017,15 +1057,20 @@ def mcp_server():
     @app.tool(
         annotations=change,
         description=(
-            "复用蓝图组合。list 列出组合，get 按 name 返回详情。save 传 name 和 ids，保存选区、内部接线和贴图。\n"
-            "insert 传 name 和可选中心 x,y，省略坐标保留原位。save、insert 需传 session、revision。\n"
-            "可用 snapshot(operations=[{op:'paste',module:名称,token:版本,x:X,y:Y}]) 查看插入效果。\n"
-            "save、insert、delete 默认预演，dryRun=false 才提交。删除时需带回预演的 module.token。"
+            "list 默认查组合库，source='game' 查游戏物品组合，path 读取本机组合 XML，q 搜索名称、标识符或来源。get 读取详情。\n"
+            "游戏组合用 assemblyKey=items[].key，来自文件的组合还要传 path。import 可用 name 另存到组合库。\n"
+            "insert 传组合库 name 或游戏 assemblyKey，指定 x,y 放入当前艇。带 token 核实来源。\n"
+            "save 传 name 和 ids 保存选区、接线、库存和贴图。save、import、insert 需 session、revision。\n"
+            "写入默认预演，dryRun=false 提交。delete 仅删除组合库副本，需要预演返回的 module.token。"
         ),
     )
     async def module(
-        action: Literal["save", "list", "get", "insert", "delete"],
+        action: Literal["save", "list", "get", "insert", "import", "delete"],
         name: str | None = None,
+        source: Literal["game"] | None = None,
+        q: str | None = None,
+        assemblyKey: str | None = None,
+        path: str | None = None,
         ids: list[int] | None = None,
         description: str | None = None,
         x: float | None = None,
@@ -1037,6 +1082,7 @@ def mcp_server():
     ) -> dict[str, Any]:
         return await client.call(_compact(dict(
             action=f"module_{action}", name=name, ids=ids, description=description,
+            source=source, q=q, assemblyKey=assemblyKey, path=path,
             x=x, y=y, token=token, dryRun=dryRun, session=session, revision=revision,
         )))
 
@@ -1219,6 +1265,20 @@ def parser():
         ("mcp", "启动 MCP stdio 服务"),
     ]:
         commands.add_parser(name, help=help_text)
+    modules = commands.add_parser("module", help="查看、导入或插入游戏和组合库中的物品组合")
+    modules.add_argument("operation", choices=("list", "get", "import", "insert", "save", "delete"))
+    modules.add_argument("--source", choices=["game"], help="仅查看游戏组合")
+    modules.add_argument("--q", help="名称、标识符或来源")
+    modules.add_argument("--path", help="游戏物品组合 XML 文件")
+    modules.add_argument("--assembly-key", dest="assemblyKey")
+    modules.add_argument("--name")
+    modules.add_argument("--ids", nargs="+", type=int)
+    modules.add_argument("--x", type=float)
+    modules.add_argument("--y", type=float)
+    modules.add_argument("--token")
+    modules.add_argument("--session")
+    modules.add_argument("--revision", type=int)
+    modules.add_argument("--commit", action="store_false", dest="dryRun")
     survey = commands.add_parser(
         "survey", help="查看舱室、设备参数、供电、控制接线和库存；用 --out 同时生成位置图"
     )
@@ -1276,6 +1336,9 @@ def parser():
     shot.add_argument("--ids", nargs="+", type=int, help="聚焦指定实体")
     shot.add_argument("--key", help="查看指定蓝图库项目，不切换当前文档")
     shot.add_argument("--module", help="按名称预览组合")
+    shot.add_argument("--assembly-key", dest="assemblyKey", help="游戏物品组合的 key")
+    shot.add_argument("--assembly-path", dest="assemblyPath", help="游戏物品组合 XML 路径")
+    shot.add_argument("--token", help="核对组合是否改变")
     shot.add_argument("--keys", nargs="+", help="palette 视图展示的部件 key，1 到 24 个")
     shot.add_argument("--annotate", nargs="+", type=int, help="限定标注的实体 ID")
     shot.add_argument(
@@ -1296,6 +1359,8 @@ def parser():
 
 async def cli(options):
     action, out = options.pop("command"), options.pop("out", None)
+    if action == "module":
+        action = "module_" + options.pop("operation")
     data = _json_request(options["json"]) if action == "call" else _compact(dict(action=action, **options))
     if not isinstance(data, dict):
         raise ValueError("请求必须是 JSON 对象。")

@@ -11,11 +11,16 @@ async function readScene(options) {
     const response = await fetch('/api/campaign/' + encodeURIComponent(options.campaign))
     return readResponse(response)
   }
-  if ((options.key && options.module) || ((options.key || options.module) && (options.operations || options.mode === 'palette')))
+  const assembly = options.assemblyKey || options.data
+  const sources = [options.key, options.module, assembly].filter(Boolean).length
+  if (sources > 1 || (sources && (options.operations || options.mode === 'palette')))
     throw Error('请单独预览蓝图库文件或组合')
   const trace = options.mode === 'trace' ? { ids: options.ids, pin: options.pin } : undefined
   if (options.key) return call('peek', { key: options.key, trace })
-  if (options.module) return call('module_get', { name: options.module, scene: true, trace })
+  if (options.module || assembly) {
+    const { assemblyKey, data, filename, token } = options
+    return call('module_get', { name: options.module, assemblyKey, data, filename, token, scene: true, trace })
+  }
   return call('scene', {
     trace,
     operations: options.operations,
@@ -40,5 +45,6 @@ window.renderBlueprint = async (options = {}) => {
   if (options.mode === 'survey') result = await surveyImage(scene, catalog, options.report, art)
   else if (options.mode === 'circuit') result = await circuitSnapshot(scene, catalog, options, art)
   else result = await snapshot(scene, catalog, options, art)
-  return { ...result, result: scene.result, name: scene.meta.name, kind: scene.kind, scope: scene.scope ?? -1 }
+  return { ...result, result: scene.result, name: scene.meta.name, kind: scene.kind, scope: scene.scope ?? -1,
+    wireGrid: scene.wireGrid }
 }

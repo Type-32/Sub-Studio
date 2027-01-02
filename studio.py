@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+import assemblies
 import edits
 import harbor
 import modules
@@ -295,17 +296,42 @@ class Studio:
     def _module(self, args):
         action = args["action"]
         name = args.get("name")
+        native = args.get("data") is not None or args.get("assemblyKey") is not None or args.get("source") == "game"
         if not isinstance(args.get("dryRun", True), bool):
             raise ValueError("dryRun 应为布尔值。")
         commit = args.get("dryRun") is False
         if action == "module_list":
-            items, warnings = self.modules.scan()
+            if native:
+                items, warnings = assemblies.scan(self.catalog, self.modules, args)
+            else:
+                items, warnings = self.modules.scan(self.catalog)
+            if q := args.get("q"):
+                items = [
+                    row for row in items
+                    if match(q, row["name"], row.get("identifier"), row["description"], row["source"])
+                ]
             return dict(items=items, warnings=warnings)
-        if action == "module_get":
-            module = self.modules.load(name)
-            data = dict(module=module.info())
+        if native and action in ("module_delete", "module_save"):
+            raise ValueError("游戏组合只读，请导入组合库后操作。")
+        if action in ("module_get", "module_import"):
+            if action == "module_import":
+                self._guard(args)
+            if native or action == "module_import":
+                module = assemblies.load(self.catalog, args)
+                if args.get("token") is not None and args["token"] != module.token:
+                    raise Conflict("游戏组合已更新，请重新打开。")
+            else:
+                module = self.modules.load(name)
+            if action == "module_import":
+                info = self.modules.save(
+                    name if name is not None else assemblies.library_name(module.name),
+                    module.data, description=module.description, source=module.source, dry_run=not commit,
+                )
+                return dict(module=info, committed=commit)
+            data = dict(module=module.info(self.catalog))
             if args.get("scene"):
-                root = self._new(module.name, "Player")
+                root = self._new("组合", "Player")
+                root.set("name", module.name)
                 root.extend(module.data.entities.values())
                 catalog = self.textures.base_catalog(self.catalog) if self.textures.skins else self.catalog
                 catalog, textures = Textures().with_imports(catalog, module.skins(catalog))
@@ -330,9 +356,15 @@ class Studio:
             raise ValueError(f"未知的组合操作 {action}")
         if ("x" in args) != ("y" in args):
             raise ValueError("请同时指定组合中心的 X 和 Y 坐标。")
-        op = dict(op="paste", module=name)
+        op = dict(op="paste")
+        if native:
+            op.update({k: args[k] for k in ("assemblyKey", "data", "filename") if args.get(k) is not None})
+            if "assemblyKey" not in op and "data" not in op:
+                raise ValueError("请先选择一个游戏组合。")
+        else:
+            op["module"] = name
         op.update({k: args[k] for k in ("token", "x", "y") if k in args})
-        result, scene, _ = self._edit(dict(args, operations=[op], label=f"插入组合 · {name}"), commit)
+        result, scene, _ = self._edit(dict(args, operations=[op]), commit)
         return dict(module=result["module"], committed=result["committed"], result=result,
                     affected=[summary(scene.entities[n]) for n in result["pasted"][:100]])
 
@@ -380,15 +412,25 @@ class Studio:
         catalog, textures = self.catalog, self.textures
         pastes = [op for op in operations if op["op"] == "paste"]
         clip = self.clipboard if pastes else None
+        module = None
         if pastes:
-            if any("module" in op for op in pastes):
-                name = pastes[0].get("module")
-                if not name or any(op.get("module") != name or "clipboard" in op for op in pastes):
+            if any("module" in op or "assemblyKey" in op or "data" in op for op in pastes):
+                first = pastes[0]
+                fields = ("module", "assemblyKey", "data")
+                if any("clipboard" in op or any(op.get(k) != first.get(k) for k in fields) for op in pastes):
                     raise ValueError("同一批粘贴操作请使用同一个组合。")
-                module = self.modules.load(name)
+                if "assemblyKey" in first or "data" in first:
+                    if "module" in first:
+                        raise ValueError("请只指定一个组合来源。")
+                    module = assemblies.load(self.catalog, first)
+                else:
+                    module = self.modules.load(first.get("module"))
                 if any("token" in op and op["token"] != module.token for op in pastes):
                     raise Conflict("组合已更新，请重新打开。")
-                clip = Selection(module.data, module.skins(self.catalog), module.info())
+                info = module.info(self.catalog)
+                if missing := info.get("missing"):
+                    raise ValueError(f"组合「{module.name}」缺少部件 {', '.join(missing[:8])}，请先启用对应 Mod。")
+                clip = Selection(module.data, module.skins(self.catalog), info)
             elif not clip:
                 raise ValueError("请先复制蓝图对象。")
             elif any("clipboard" in op and op["clipboard"] != clip.info["token"] for op in pastes):
@@ -397,8 +439,10 @@ class Studio:
         root = _fork(self.root)
         target = self._scope(root, self.scope)
         prior_packages = target.get("requiredcontentpackages", "")
-        result = edits.apply(target, catalog, operations, clipboard=clip.data if clip else None, copy_on_write=True)
-        if pastes and "module" in pastes[0]:
+        result = edits.apply(
+            target, catalog, operations, clipboard=clip.data if clip else None, copy_on_write=True, grid=self.scene.wire_grid
+        )
+        if module:
             result["module"] = clip.info
         if self.scope >= 0 and target.get("requiredcontentpackages", "") != prior_packages:
             packages = [p.strip() for p in root.get("requiredcontentpackages", "").split(",") if p.strip()]
@@ -435,7 +479,8 @@ class Studio:
         ]
         commit = commit and not result["noChange"]
         result["committed"] = commit
-        label = str(args.get("label") or " · ".join(op["op"] for op in operations[:3]))[:100]
+        default_label = f"插入组合 · {module.name}" if module else " · ".join(op["op"] for op in operations[:3])
+        label = str(args.get("label") or default_label)[:100]
         if commit:
             rename = self.root.get("name") != root.get("name")
             name_only = (
@@ -890,6 +935,7 @@ class Studio:
                     counts={},
                     entities=[],
                     bounds=union(()),
+                    wireGrid=[0, 0],
                     issues=[],
                     unimportantIssues=[],
                     layers={},

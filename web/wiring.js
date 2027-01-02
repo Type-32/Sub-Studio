@@ -15,6 +15,14 @@ export function atPin(end, e, pin) {
   return end?.id === e.id && end.pin === pin.name
 }
 
+export function wireAnchor(device, pin) {
+  return device.wireAnchors?.[pin] ?? device.wireAnchor ?? center(device.rect)
+}
+
+export function wireOriginPoint(view, start) {
+  return start.origin || wireAnchor(view.byId[start.id], start.pin)
+}
+
 export function pinStatus(app, e, p) {
   const start = app.connecting
   if (e.parent) return '取出设备后可接线'
@@ -98,14 +106,14 @@ export function connectionOps(view, start, device, pin) {
   const { rewire, wireId } = start
   if (!rewire) {
     const op = { op: 'connect', from: [start.id, start.pin], to, wire: start.wire }
-    if (start.nodes.length) op.nodes = [center(view.byId[start.id].rect), ...start.nodes, center(device.rect)]
+    if (start.nodes.length) op.via = start.nodes
     return [op]
   }
   const ops = [{ op: 'rewire', id: wireId, from: [rewire.id, rewire.pin], to }]
   const old = start.originalNodes.slice(1, -1)
   if (!rewire.end) old.reverse()
   if (old.length !== start.nodes.length || start.nodes.some((p, i) => p !== old[i])) {
-    const nodes = [start.origin, ...start.nodes, center(device.rect)]
+    const nodes = [start.origin, ...start.nodes, wireAnchor(device, pin.name)]
     ops.push({ op: 'route', id: wireId, nodes: rewire.end ? nodes : nodes.reverse() })
   }
   return ops

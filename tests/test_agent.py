@@ -125,6 +125,21 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(scene.get(gap)["sides"], [left, right])
         self.assertEqual(scene.overview()["rooms"][0]["adjacent"], [right])
 
+    def test_assembly_xml_transfer(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "组合.xml"
+            path.write_bytes(b"<ItemAssembly/>")
+            operation = {"op": "paste", "assemblyPath": str(path), "x": 8, "y": 0}
+            args = dict(action="edit", operations=[operation])
+            _prepare_transfer(args)
+            self.assertIn("assemblyPath", operation)
+            self.assertNotIn("assemblyPath", args["operations"][0])
+            self.assertEqual(base64.b64decode(args["operations"][0]["data"]), path.read_bytes())
+            with self.assertRaises(ValueError):
+                _prepare_transfer(dict(action="module_import", path="config.txt"))
+            with self.assertRaises(ValueError):
+                _prepare_transfer(dict(action="module_delete", path=str(path)))
+
     @unittest.skipUnless(
         (GAME / "Content/Submarines/Dugong.sub").is_file(),
         "需要本机游戏。",
@@ -216,6 +231,25 @@ class AgentTests(unittest.TestCase):
             empty_shot = await mcp.call_tool("snapshot", dict(mode="clean"))
             self.assertTrue(empty_shot.isError)
             self.assertIn("没有打开", empty_shot.content[-1].text)
+            game_file = GAME / "Content/Items/Assemblies/AirlockPump.xml"
+            if game_file.exists():
+                result = await call("module", action="list", source="game", q="airlockpump")
+                row = next(item for item in result["items"] if item["identifier"] == "airlockpump")
+                assembly = dict(assemblyKey=row["key"], token=row["token"])
+                self.assertGreater(row["wires"], 0)
+                await call("snapshot", mode="wires", **assembly)
+                await call("snapshot", mode="design", assemblyPath=str(game_file))
+                args = dict(action="import", path=str(game_file), name="气闸排水", **stamp(initial))
+                self.assertFalse((await call("module", **args))["committed"])
+                self.assertTrue((await call("module", **args, dryRun=False))["committed"])
+                self.assertEqual(len((await call("module", action="list", q="气闸排水"))["items"]), 1)
+                self.assertFalse((await call("overview", section="status"))["hasDocument"])
+                active = await call("document", action="new", name="组合放置", kind="Player", **stamp(initial))
+                paste = dict(op="paste", x=152, y=32, **assembly)
+                await call("snapshot", mode="wires", operations=[paste], **stamp(active))
+                inserted = await call("module", action="insert", x=152, y=32, dryRun=False, **assembly, **stamp(active))
+                self.assertEqual(len(inserted["result"]["pasted"]), row["count"])
+                initial = await call("document", action="close", discard=True, **stamp(inserted))
             ships = await call("search", source="library", origin="vanilla", kind="Player", q="Dugong")
             source = next(s for s in ships["items"] if s["file"] == "Dugong.sub")
             preview = await call("snapshot", key=source["key"], mode="clean", lighting=True, lightTime=0.25)

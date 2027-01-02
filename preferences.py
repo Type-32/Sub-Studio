@@ -10,6 +10,7 @@ DEFAULTS = {
         "centers": True,
         "equal": True,
         "surfaces": True,
+        "wires": True,
         "distances": True,
         "tolerance": 6,
     },

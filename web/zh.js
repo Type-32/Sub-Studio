@@ -322,6 +322,7 @@ const fields = terms({
   'Snapping.Centers': '中心对齐',
   'Snapping.Equal': '等距吸附',
   'Snapping.Surfaces': '贴合舱壁',
+  'Snapping.Wires': '吸附舱门和电线',
   'Snapping.Distances': '显示间距',
   'Snapping.Tolerance': '吸附距离',
   'Arrange.Reference': '对齐基准',

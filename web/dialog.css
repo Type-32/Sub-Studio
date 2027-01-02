@@ -591,7 +591,45 @@ dialog.wide {
   padding: 8px;
 }
 .module-library {
-  width: min(840px, 94vw);
+  width: min(900px, 94vw);
+}
+.module-library .dialog-body {
+  gap: 14px;
+  padding-block: 18px;
+}
+.module-tools {
+  gap: 6px;
+}
+.module-tools .tabs {
+  background: none;
+  padding: 0;
+  height: 38px;
+}
+.module-tools .tabs button {
+  font-size: 14px;
+  padding-inline: 14px;
+}
+.module-tools .tabs button.active::after {
+  left: 0;
+  right: 0;
+}
+.module-filters {
+  flex: none;
+}
+.module-filters select {
+  flex: 1;
+}
+#module-hidden[aria-pressed=true] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.module-import {
+  flex: 0 1 394px;
+}
+.module-import input {
+  flex: 1;
+  height: 38px;
+  padding-inline: 10px;
 }
 .module-layout {
   display: grid;
@@ -602,12 +640,35 @@ dialog.wide {
 .module-list,
 .module-preview {
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex-direction: column;
   gap: 12px;
 }
 .module-list .scroll {
   border-block: var(--line);
+  overscroll-behavior: contain;
+}
+.module-list .search {
+  flex: none;
+}
+.module-list .empty {
+  padding: 26px 8px;
+}
+.module-layout.empty-library {
+  display: flex;
+  height: auto;
+}
+.empty-library .module-list {
+  width: 100%;
+}
+.empty-library .scroll {
+  padding-block: 35px;
+  border-bottom: 0;
+}
+.module-list .library-entry > .icon:last-child,
+.module-preview .module-missing {
+  color: var(--danger);
 }
 .module-list .library-entry {
   min-height: 62px;
@@ -660,6 +721,7 @@ dialog.wide {
 }
 #remove-module {
   color: var(--muted);
+  flex: none;
   padding-inline: 8px;
 }
 #remove-module:hover {
@@ -667,10 +729,40 @@ dialog.wide {
   background: var(--accent-soft);
 }
 @media (max-width: 620px) {
+  .module-tools,
+  .module-library .dialog-actions {
+    flex-wrap: wrap;
+  }
+  .module-tools .tabs button,
+  .module-tools button,
+  .module-library .dialog-actions button {
+    padding-inline: 8px;
+  }
+  .module-import {
+    flex-basis: 100%;
+  }
   .module-layout {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(128px, 40%) minmax(0, 1fr);
-    height: clamp(365px, 64dvh, 540px);
+    grid-template-rows: minmax(148px, 40%) minmax(0, 1fr);
+    height: clamp(345px, 92dvh - 286px, 540px);
+  }
+  .module-preview .lib-stage {
+    min-height: 90px;
+  }
+  .module-preview p {
+    max-height: 2.9em;
+  }
+  .module-library .dialog-body {
+    gap: 10px;
+    padding-block: 12px;
+  }
+  .module-list,
+  .module-preview {
+    gap: 8px;
+  }
+  .module-list .library-entry {
+    min-height: 52px;
+    padding: 5px 10px;
   }
 }
 .file-preview-note {

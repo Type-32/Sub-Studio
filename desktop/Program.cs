@@ -7,9 +7,11 @@ namespace SubStudio;
 internal static class Program
 {
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        if (UpdatePackage.RunInstaller(args)) return;
+        UpdatePackage.CleanPrevious();
         string setting = Environment.GetEnvironmentVariable("SUBSTUDIO_PORT") ?? "18470";
         if (!int.TryParse(setting, out int port) || port is < 1 or > 65535)
         {
@@ -36,6 +38,7 @@ internal sealed class EditorWindow : Form
 
     readonly Uri address;
     readonly EditorService server;
+    readonly DesktopUpdates updates;
     readonly WebView2 browser = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = BootColor };
     readonly Label status = new()
     {
@@ -46,12 +49,17 @@ internal sealed class EditorWindow : Form
         Font = new Font("Microsoft YaHei UI", 10, FontStyle.Regular),
         TextAlign = ContentAlignment.MiddleCenter
     };
-    bool ready, closeRequested, confirmed;
+    bool ready, closeRequested, confirmed, finishing;
 
     internal EditorWindow(Uri address)
     {
         this.address = address;
         server = new EditorService(address);
+        updates = new DesktopUpdates(json =>
+        {
+            if (IsDisposed || Disposing || browser.IsDisposed || browser.Source != address) return;
+            browser.CoreWebView2?.PostWebMessageAsJson(json);
+        });
         Text = "SubStudio";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         AutoScaleDimensions = new SizeF(96, 96);
@@ -76,7 +84,11 @@ internal sealed class EditorWindow : Form
         Controls.Add(browser);
         HandleCreated += (_, _) => SetFrameTheme(true);
         FormClosing += CheckChanges;
-        FormClosed += (_, _) => server.Dispose();
+        FormClosed += (_, _) =>
+        {
+            updates.Dispose();
+            server.Dispose();
+        };
         Shown += Launch;
     }
 
@@ -91,6 +103,11 @@ internal sealed class EditorWindow : Form
         catch (Exception ex)
         {
             if (IsDisposed) return;
+            if (UpdatePackage.AwaitingStartup)
+            {
+                Close();
+                return;
+            }
             string detail = ex is WebView2RuntimeNotFoundException
                 ? "未找到 Microsoft Edge WebView2 Runtime。请安装或修复此运行时。"
                 : ex.Message;
@@ -123,6 +140,11 @@ internal sealed class EditorWindow : Form
             }
             else
             {
+                if (UpdatePackage.AwaitingStartup)
+                {
+                    BeginInvoke(Close);
+                    return;
+                }
                 status.Text = $"无法载入编辑器（{e.HttpStatusCode}，{e.WebErrorStatus}）。请检查本地服务。";
                 status.Show();
             }
@@ -171,8 +193,18 @@ internal sealed class EditorWindow : Form
 
     void CheckChanges(object? sender, FormClosingEventArgs e)
     {
-        if (!ready || confirmed || e.CloseReason != CloseReason.UserClosing) return;
+        if (confirmed || e.CloseReason != CloseReason.UserClosing) return;
+        if (!ready)
+        {
+            if (UpdatePackage.AwaitingStartup && server.StartedHere)
+            {
+                e.Cancel = true;
+                if (!finishing) BeginInvoke(async () => await FinishAsync(false, false));
+            }
+            return;
+        }
         e.Cancel = true;
+        if (finishing) return;
         closeRequested = true;
         browser.CoreWebView2.PostWebMessageAsString("request-close");
     }
@@ -229,9 +261,57 @@ internal sealed class EditorWindow : Form
         }
     }
 
-    void EditorMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    async Task FinishAsync(bool install, bool restart)
     {
-        if (e.Source != address.AbsoluteUri) return;
+        if (finishing) return;
+        finishing = true;
+        try
+        {
+            await updates.StopAsync();
+            if (UpdatePackage.AwaitingStartup && server.StartedHere)
+            {
+                try { await server.StopForUpdateAsync(); }
+                catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException or TimeoutException or OperationCanceledException) { }
+            }
+            if (install && updates.Ready)
+            {
+                status.Text = "正在准备安装更新…";
+                status.Show();
+                status.BringToFront();
+                try
+                {
+                    await server.StopForUpdateAsync();
+                    await updates.InstallAsync(restart);
+                }
+                catch (Exception ex)
+                {
+                    if (restart)
+                    {
+                        MessageBox.Show(this, ex.Message, "更新未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        await server.StartAsync(text => status.Text = text);
+                        browser.CoreWebView2.Reload();
+                        updates.Start();
+                        return;
+                    }
+                    if (!updates.Ready)
+                        MessageBox.Show(this, ex.Message, "更新未完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+            if (updates.Ready) await updates.DeferAsync();
+            confirmed = true;
+            Close();
+        }
+        catch (Exception ex)
+        {
+            status.Hide();
+            MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally { finishing = false; }
+    }
+
+    async void EditorMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (finishing || e.Source != address.AbsoluteUri || browser.Source != address) return;
         string message = e.TryGetWebMessageAsString();
         if (message is "theme-dark" or "theme-light")
         {
@@ -246,18 +326,51 @@ internal sealed class EditorWindow : Form
         if (message == "editor-ready")
         {
             ready = true;
+            UpdatePackage.ConfirmStartup();
+            updates.Start();
             return;
         }
-        if (!closeRequested || message is not ("close-approved" or "close-offline")) return;
+        if (message == "editor-start-failed" && UpdatePackage.AwaitingStartup)
+        {
+            BeginInvoke(Close);
+            return;
+        }
+        if (ready && message == "update-restart" && updates.Ready)
+        {
+            try
+            {
+                using var service = await server.CheckUpdateAsync();
+                if (!IsDisposed && !finishing && updates.Ready)
+                    browser.CoreWebView2.PostWebMessageAsString("request-update");
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed) MessageBox.Show(this, ex.Message, "稍后更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            return;
+        }
+        if (ready && message == "update-approved" && updates.Ready)
+        {
+            await FinishAsync(true, true);
+            return;
+        }
+        if (ready && message.StartsWith("update-", StringComparison.Ordinal))
+        {
+            BeginInvoke(() =>
+            {
+                if (!finishing && !IsDisposed) updates.Receive(message, this);
+            });
+            return;
+        }
+        if (!closeRequested || message is not ("close-approved" or "close-offline" or "close-window")) return;
         closeRequested = false;
-        BeginInvoke(() =>
+        BeginInvoke(async () =>
         {
             if (message == "close-offline" &&
                 MessageBox.Show(this, "无法连接编辑服务，未能确认保存状态。仅关闭窗口吗？", Text,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
-            confirmed = true;
-            Close();
+            await FinishAsync(message == "close-approved", false);
         });
     }
 }

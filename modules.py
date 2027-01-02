@@ -31,7 +31,7 @@ class Module:
     data: edits.Clipboard
     artwork: dict[str, tuple[str, str, bytes]]
 
-    def info(self):
+    def info(self, catalog=None):
         clip = self.data
         stored = {child for item in clip.entities.values() for child in edits._contents(item)}
         wires = sum(
@@ -39,11 +39,23 @@ class Module:
             + len(edits._children(edits._child(item, "circuitbox"), "wire"))
             for n, item in clip.entities.items()
         )
-        return dict(
+        info = dict(
             name=self.name, description=self.description, created=self.created, source=self.source,
             token=self.token, anchor=clip.anchor, packages=list(clip.packages), selected=clip.selected,
             count=len(clip.selected), total=len(clip.entities), textures=len(self.artwork), wires=wires,
         )
+        if catalog is not None:
+            missing = set()
+            for node in clip.entities.values():
+                if node.tag not in ("Item", "Structure"):
+                    continue
+                identifier = edits._get(node, "identifier").lower()
+                key = catalog.key(node.tag, identifier)
+                if key not in self.artwork and catalog.prefabs.get(key, {}).get("kind") != node.tag:
+                    missing.add(identifier or edits._get(node, "name") or "#" + edits._get(node, "ID"))
+            if missing:
+                info["missing"] = sorted(missing)
+        return info
 
     def skins(self, catalog):
         skins = {
@@ -59,14 +71,39 @@ class Module:
         return skins
 
 
-def parse_module(data: bytes, filename: str) -> Module:
+def read_xml(data: bytes):
     if len(data) > LIMIT:
         raise ValueError("组合文件超过 64 MiB。")
     try:
         tree = _ModuleTree(insert_comments=True, insert_pis=True)
-        root = ET.fromstring(data, parser=ET.XMLParser(target=tree))
+        return ET.fromstring(data, parser=ET.XMLParser(target=tree))
     except (ET.ParseError, LookupError) as error:
         raise ValueError(f"无法解析组合 XML · {error}") from error
+
+
+def read_bytes(path):
+    with path.open("rb") as stream:
+        if os.fstat(stream.fileno()).st_size > LIMIT:
+            raise ValueError("组合文件超过 64 MiB。")
+        return stream.read()
+
+
+def read_entities(nodes):
+    entities = {}
+    for node in nodes:
+        if not isinstance(node.tag, str):
+            continue
+        if node.tag not in {"Item", "Structure", "Hull", "Gap", "WayPoint"}:
+            raise ValueError(f"组合中不支持 {node.tag}。")
+        raw = edits._get(node, "ID")
+        if not raw.isdecimal() or not 0 < (n := int(raw)) <= edits.MAX_ID or n in entities:
+            raise ValueError(f"{node.tag} 的编号无效或重复 · {raw}")
+        entities[n] = node
+    return entities
+
+
+def parse_module(data: bytes, filename: str) -> Module:
+    root = read_xml(data)
     if root.tag != "CircuitModule" or root.get("version") != "1":
         raise ValueError("无法识别组合格式或版本。")
     name = validate_name(root.get("name"))
@@ -79,16 +116,7 @@ def parse_module(data: bytes, filename: str) -> Module:
         selected = [int(n) for n in root.findtext("Selected", "").split(",")]
     except ValueError as error:
         raise ValueError("请检查组合的创建时间、中心坐标和所选编号。") from error
-    entities = {}
-    for node in root.findall("Entities/*"):
-        if not isinstance(node.tag, str):
-            continue
-        if node.tag not in {"Item", "Structure", "Hull", "Gap", "WayPoint"}:
-            raise ValueError(f"组合中不支持 {node.tag}。")
-        raw = edits._get(node, "ID")
-        if not raw.isdecimal() or not 0 < (n := int(raw)) <= edits.MAX_ID or n in entities:
-            raise ValueError(f"{node.tag} 的编号无效或重复 · {raw}")
-        entities[n] = node
+    entities = read_entities(root.findall("Entities/*"))
     if len(set(selected)) != len(selected) or any(n not in entities for n in selected):
         raise ValueError("组合选区含重复或不存在的编号。")
     if root.find("Packages") is None:
@@ -130,8 +158,7 @@ class ModuleLibrary:
     def _read(self, path):
         if path.is_symlink() or not path.is_file() or path.resolve().parent != self.root.resolve():
             raise ValueError("请选择组合库中的普通文件。")
-        with path.open("rb") as stream:
-            return parse_module(stream.read(LIMIT + 1), path.name[:-len(SUFFIX)])
+        return parse_module(read_bytes(path), path.name[:-len(SUFFIX)])
 
     def save(self, name, clip, *, skins=None, description="", source="", dry_run=False):
         if self._find(name) is not None:
@@ -162,11 +189,11 @@ class ModuleLibrary:
             atomic_save(self.root / (name + SUFFIX), data)
         return module.info()
 
-    def scan(self):
+    def scan(self, catalog=None):
         rows, warnings = [], []
         for path in self._paths():
             try:
-                rows.append(self._read(path).info())
+                rows.append(self._read(path).info(catalog))
             except (ValueError, OSError) as error:
                 warnings.append(f"{path.name} · {error}")
         return rows, warnings

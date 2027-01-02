@@ -21,6 +21,7 @@ export default {
   'Snapping.Centers': '对齐相邻部件的水平或垂直中心线。',
   'Snapping.Equal': '沿用相邻部件的间距，或吸附到两个部件的正中间。',
   'Snapping.Surfaces': '将部件贴到地板、天花板或舱壁上。',
+  'Snapping.Wires': '布线时对准门的中线、旧电线和相邻折点。按住 Alt 可暂时关闭吸附。',
   'Snapping.Distances': '拖动时显示部件之间的距离。',
   'Snapping.Tolerance': '触发吸附的最大距离，按屏幕像素计算。',
   'Arrange.Reference': '作为基准的部件留在原位，其他部件向它对齐。',

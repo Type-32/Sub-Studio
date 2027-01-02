@@ -1,5 +1,5 @@
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import groupby
@@ -243,6 +243,77 @@ def _write_nodes(wire, nodes):
     if any(not isinstance(p, (list, tuple)) or len(p) != 2 for p in nodes):
         raise ValueError("每个电线节点应为一对坐标 [x, y]")
     _set(wire, "nodes", ";".join(str(_number(n, "电线坐标")) for p in nodes for n in p))
+
+
+def wire_grid(paths):
+    votes = [Counter(), Counter()]
+    sources = [Counter(), Counter()]
+    total = 0
+    for nodes in paths:
+        if len(nodes) < 3:
+            continue
+        total += len(nodes) - 2
+        seen = [set(), set()]
+        for point in nodes[1:-1]:
+            for axis, coord in enumerate(point):
+                nearest = round(coord * 2) / 2
+                if abs(coord - nearest) <= 0.05:
+                    offset = nearest % 8
+                    votes[axis][offset] += 1
+                    seen[axis].add(offset)
+        for axis in (0, 1):
+            sources[axis].update(seen[axis])
+    result = [0, 0]
+    for axis, counts in enumerate(votes):
+        if counts:
+            offset, hits = counts.most_common(1)[0]
+            if hits >= 6 and hits * 3 >= total * 2 and sources[axis][offset] >= 3:
+                result[axis] = offset
+    return result
+
+
+def wire_anchors(rect, pins, grid, door, nodes_for):
+    x, y, w, h = rect
+    center = (x + w / 2, y - h / 2)
+
+    def preferred(points):
+        return max(points, key=lambda p: (points[p], -dist(center, p)))
+
+    current = {}
+    attached = Counter()
+    for pin in pins:
+        if not pin["wires"]:
+            continue
+        ends = Counter()
+        for wire, end in zip(pin["wires"], pin["ends"]):
+            nodes = nodes_for(wire)
+            if not nodes:
+                continue
+            candidates = (nodes[-end],) if end in (0, 1) else (nodes[0], nodes[-1])
+            inside = (p for p in candidates if x <= p[0] <= x + w and y - h <= p[1] <= y)
+            point = min(inside, key=lambda p: dist(center, p), default=None)
+            if point:
+                ends[tuple(point)] += 1
+        if ends:
+            current[pin["name"]] = preferred(ends)
+            attached.update(ends)
+    if attached:
+        anchor = preferred(attached)
+        return list(anchor), {name: list(p) for name, p in current.items() if p != anchor}
+    anchor = [offset + 8 * round((coord - offset + 8) / 8) - 8 for coord, offset in zip(center, grid)]
+    for axis, span in enumerate((w, h)):
+        if door == axis or abs(anchor[axis] - center[axis]) >= span / 2:
+            anchor[axis] = center[axis]
+    return anchor, {}
+
+
+def door_axis(item, prefab):
+    if door := prefab.get("door"):
+        return int(door["horizontal"])
+    component = _child(item, "door")
+    if component is not None:
+        return int(_get(component, "horizontal").lower() == "true")
+    return None
 
 
 def _route_points(op, ends):
@@ -1404,6 +1475,7 @@ class _Batch:
     def __init__(self, root, catalog, clipboard=None, *, copy_on_write=False, reserve_ids=True):
         self.root = root
         self.catalog = catalog
+        self.wire_grid = None
         self.clipboard = clipboard
         self.pasted = []
         self.entities = {}
@@ -1882,6 +1954,24 @@ class _Batch:
                 saved.append(ET.SubElement(panel, p["direction"], name=p["name"]))
         return saved[index]
 
+    def _wire_anchor(self, n, pin, parents):
+        def nodes_for(wire):
+            if wire not in parents:
+                return _nodes(_child(self.entities.get(wire), "wire"))
+
+        if self.wire_grid is None:
+            self.wire_grid = wire_grid(
+                _nodes(component) for number, e in self.entities.items()
+                if number not in parents and (component := _child(e, "wire")) is not None
+            )
+        element = self.entities[n]
+        key = self.catalog.key("Item", _get(element, "identifier"))
+        door = door_axis(element, self.catalog.prefabs.get(key, {}))
+        anchor, by_pin = wire_anchors(
+            effective_rect(element, self.catalog), _pin_records(element, self.catalog), self.wire_grid, door, nodes_for
+        )
+        return by_pin.get(pin["name"], anchor)
+
     def connect(self, op):
         a, start, first = self._pin(op["from"])
         b, finish, last = self._pin(op["to"])
@@ -1897,7 +1987,8 @@ class _Batch:
         definition = self.catalog.definitions.get(self.catalog.key("Item", identifier))
         if _child(definition, "wire") is None or _child(definition, "dockingport") is not None:
             raise ValueError(f"{identifier} 不是可用的电线")
-        points = _route_points(op, [_center(effective_rect(self.entities[n], self.catalog)) for n in (a, b)])
+        ends = [] if "nodes" in op else [self._wire_anchor(a, first, parents), self._wire_anchor(b, last, parents)]
+        points = _route_points(op, ends)
         wire = self.add({"kind": "Item", "identifier": identifier, "attrs": op.get("attrs", {})})
         _write_nodes(_child(self.entities[wire], "wire"), points)
         if "wireAttrs" in op:
@@ -1957,7 +2048,7 @@ class _Batch:
             index = int(costs[1] < costs[0])
 
         if a != b:
-            point = _center(effective_rect(self.entities[b], self.catalog))
+            point = self._wire_anchor(b, destination, parents)
             if len(nodes) == 1:
                 nodes.append(nodes[0].copy())
             nodes[-1 if index else 0] = point
@@ -2263,7 +2354,7 @@ class _Batch:
             dx = floor(_number(op["x"], "x") - clip.anchor[0] + 0.5)
             dy = floor(_number(op["y"], "y") - clip.anchor[1] + 0.5)
         result = self._clone_group(clip.entities, clip.selected, dx, dy)
-        self._require_packages(clip.packages)
+        self._require_packages((*clip.packages, *_entity_packages(clip.entities, self.catalog)))
         return result
 
 
@@ -2321,11 +2412,19 @@ def copy_selection(root: ET.Element, catalog, ids: list[int]) -> Clipboard:
     top = max(r[1] for r in rects)
     bottom = min(r[1] - r[3] for r in rects)
     anchor = [(left + right) / 2, (top + bottom) / 2]
-    copies = deepcopy(entities)
-    local = {n: n for n in copies}
-    packages = []
-    for e in copies.values():
+    return make_clipboard(deepcopy(entities), selected, anchor, external, catalog)
+
+
+def make_clipboard(entities, selected, anchor, external, catalog):
+    local = {n: n for n in entities}
+    for e in entities.values():
         _map_references(e, local.get)
+    return Clipboard(entities, selected, anchor, external, _entity_packages(entities, catalog))
+
+
+def _entity_packages(entities, catalog):
+    packages = []
+    for e in entities.values():
         if e.tag in ("Item", "Structure"):
             key = catalog.key(e.tag, _get(e, "identifier"))
             prefab = catalog.prefabs.get(key, {})
@@ -2333,15 +2432,17 @@ def copy_selection(root: ET.Element, catalog, ids: list[int]) -> Clipboard:
                 prefab = catalog.prefabs[base]
             if package := prefab.get("package"):
                 packages.append(package)
-    return Clipboard(copies, selected, anchor, external, tuple(dict.fromkeys(packages)))
+    return tuple(dict.fromkeys(packages))
 
 
 def apply(
-    root: ET.Element, catalog, operations: list[dict], *, clipboard: Clipboard | None = None, copy_on_write=False
+    root: ET.Element, catalog, operations: list[dict], *, clipboard: Clipboard | None = None, copy_on_write=False,
+    grid=None,
 ) -> dict:
     if not isinstance(operations, list) or not operations:
         raise ValueError("请提供非空的编辑操作列表")
     batch = _Batch(root, catalog, clipboard, copy_on_write=copy_on_write, reserve_ids=not _geometry_only(operations))
+    batch.wire_grid = grid
     for index, op in enumerate(operations, 1):
         if not isinstance(op, dict) or not isinstance(op.get("op"), str) or op["op"] not in _OPERATIONS:
             raise ValueError(f"第 {index} 步未指定有效的编辑操作")

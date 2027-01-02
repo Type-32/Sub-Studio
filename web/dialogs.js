@@ -64,86 +64,232 @@ export function saveModule(ids) {
   })
 }
 
-export async function modules(point) {
+function moduleSource(item) {
+  const source = item.origin === 'vanilla' ? origin.vanilla : item.source
+  return item.enabled === false ? source + ' · 未启用' : source
+}
+
+async function moduleImage(item, scene, art) {
+  const box = item.count === 1 && scene.entities.find((e) => e.id === item.selected[0])?.circuit
+  const size = { width: 1440, height: 864 }
+  if (box && (box.wires.length || box.components.length))
+    return circuitSnapshot(scene, app.catalog, { ...size, ids: item.selected }, art, false)
+  const kinds = new Set(scene.entities.map((e) => e.kind))
+  const mode = item.wires ? 'wires' : kinds.has('WayPoint') ? 'paths' : kinds.has('Hull') ? 'rooms' : 'design'
+  return snapshot(scene, app.catalog, { ...size, mode, rulers: false, pad: 0.1 }, art)
+}
+
+export async function modules(point, initial = 'saved', upload) {
   const base = app.scene
   const [x, y] = point || [Math.round(app.view.cx), Math.round(app.view.cy)]
-  const { items, warnings } = await call('module_list')
-  const ids = app.getIds()
-  const save = ids.some((id) => !app.view.byId[id].wire) ? actionBtn('save-module', 'plus', '保存所选') : ''
-  const actions = save + '<i class="spacer"></i>' + cancel + ok('插入', 'plus')
-  const list = `<div class="module-list">
-      ${searchBox('module-filter', '搜索组合')}
-      <div class="scroll" role="listbox" aria-label="已保存的组合"></div>
+  const canSave = base.hasDocument && app.getIds().some((id) => !app.view.byId[id].wire)
+  const sources = { saved: '我的组合', game: '游戏组合' }
+  if (upload) sources.file = 'XML 文件'
+  const tabs = Object.entries(sources).map(([id, name]) =>
+    `<button data-module-source="${id}">${name}</button>`).join('')
+  const body = `<div class="module-tools row">
+      <div class="tabs" role="group" aria-label="组合来源">${tabs}</div>
+      <i class="spacer"></i>
+      <button id="module-reload" title="刷新列表" aria-label="刷新组合">${icon('refresh-cw', 16)}</button>
+      <button id="module-xml" class="outline">${icon('upload', 16)}打开 XML</button>
+      <input type="file" id="module-file" accept=".xml" hidden>
     </div>
-    <div class="module-preview">
-      <button class="scan-window lib-stage" aria-label="放大预览"></button>
-      <div class="row"><strong class="truncate"></strong>
-        <button id="remove-module" title="删除组合" aria-label="删除组合">${icon('trash-2', 15)}</button></div>
-      <p hidden></p>
-    </div>`
-  const body = items.length ? `<div class="module-layout">${list}</div>` : empty('组合库为空', 'boxes')
-  const modal = dialog('组合库', body + warnings.map((w) => `<p class="notice">${esc(w)}</p>`).join(''), actions, 'module-library')
-  const submit = $('#confirm')
-  submit.disabled = true
-  if (!items.length) return
-  const rows = $('.module-list .scroll'), preview = $('.module-preview'), search = $('#module-filter')
+    <div class="module-layout">
+      <div class="module-list">
+        ${searchBox('module-filter', '搜索组合')}
+        <div class="module-filters row" hidden>
+          <select id="module-origin" aria-label="筛选来源"></select>
+          <button id="module-hidden" aria-label="显示隐藏组合" title="包含游戏编辑器隐藏的组合" aria-pressed="false">${icon('eye-off',16)}</button>
+        </div>
+        <div class="scroll" role="listbox" aria-label="组合"></div>
+      </div>
+      <div class="module-preview" hidden>
+        <button class="scan-window lib-stage" aria-label="放大预览"></button>
+        <div class="row"><strong class="truncate"></strong>
+          <button id="remove-module" title="删除组合" aria-label="删除组合">${icon('trash-2', 15)}</button></div>
+        <p class="module-note" hidden></p>
+        <p class="module-missing" hidden></p>
+      </div>
+    </div>
+    <details id="module-warnings" hidden></details>`
+  const actions = (canSave ? actionBtn('save-module', 'plus', '保存所选') : '') +
+    `<div class="module-import row" hidden>
+      <input id="assembly-name" aria-label="存入组合库的名称" title="存入组合库的名称" placeholder="组合名称" maxlength="30">
+      <button id="import-module" class="${base.hasDocument ? 'outline' : 'solid'}">${icon('save', 16)}存入组合库</button>
+    </div>
+    <i class="spacer"></i>` + (base.hasDocument ? cancel + ok('插入', 'plus') : actionBtn('close', '', '关闭', '关闭', 'outline'))
+  const modal = dialog('组合库', body, actions, 'module-library')
+  const layout = $('.module-layout')
+  const rows = $('.module-list .scroll'), preview = $('.module-preview')
+  const search = $('#module-filter'), originFilter = $('#module-origin')
+  const hidden = $('#module-hidden')
   const stage = preview.querySelector('.lib-stage')
-  stage.onclick = () => {
-    const enlarged = modal.classList.toggle('module-expanded')
+  const submit = $('#confirm'), remove = $('#remove-module')
+  const name = $('#assembly-name'), store = $('#import-module'), file = $('#module-file')
+  const warnings = $('#module-warnings')
+  const art = new Art()
+  let items = [], current, source, request
+  function expand(enlarged) {
+    modal.classList.toggle('module-expanded', enlarged)
     stage.setAttribute('aria-label', enlarged ? '缩小预览' : '放大预览')
   }
-  const art = new Art()
-  let current
+  stage.onclick = () => expand(!modal.classList.contains('module-expanded'))
+
+  function reference(item) {
+    return item.key ? { assemblyKey: item.key, token: item.token, ...(source === 'file' ? upload : {}) }
+      : { module: item.name, token: item.token }
+  }
   async function select(row) {
     const next = row && items[+row.dataset.index]
     rows.querySelector('[aria-selected=true]')?.setAttribute('aria-selected', 'false')
     row?.setAttribute('aria-selected', 'true')
     preview.hidden = !next
-    if (next === current) return
+    $('.module-import').hidden = !next?.key
+    if (current === next) return
     current = next
-    submit.disabled = true
+    modal.querySelector('.dialog-error')?.remove()
+    if (submit) submit.disabled = true
+    stage.disabled = store.disabled = true
     stage.replaceChildren()
     if (!next) return
+    name.value = next.suggestedName || next.name
     preview.querySelector('strong').textContent = next.name
-    const note = preview.querySelector('p')
+    const note = preview.querySelector('.module-note')
     note.textContent = next.description
     note.hidden = !next.description
-    const scene = await call('module_get', { name: next.name, scene: true })
-    if (current !== next || !stage.isConnected) return
-    if (scene.module.token !== next.token) throw Error('组合已变化，请重新打开组合库。')
-    const box = next.count === 1 && scene.entities.find((e) => e.id === next.selected[0])?.circuit
-    const size = { width: 1440, height: 864 }
-    let shot
-    if (box && (box.wires.length || box.components.length))
-      shot = await circuitSnapshot(scene, app.catalog, { ...size, ids: next.selected }, art, false)
-    else {
-      const kinds = new Set(scene.entities.map((e) => e.kind))
-      const mode = next.wires ? 'wires' : kinds.has('WayPoint') ? 'paths' : kinds.has('Hull') ? 'rooms' : 'design'
-      shot = await snapshot(scene, app.catalog, { ...size, mode, rulers: false, pad: 0.1 }, art)
+    const missing = preview.querySelector('.module-missing')
+    missing.hidden = !next.missing?.length
+    missing.textContent = missing.hidden ? '' : '请启用包含下列部件的 Mod · ' + next.missing.join('、')
+    const args = next.key ? reference(next) : { name: next.name }
+    const visible = () => current === next && stage.isConnected
+    try {
+      const scene = await call('module_get', { ...args, scene: true })
+      if (!visible()) return
+      if (scene.module.token !== next.token) throw Error('组合已变化，请刷新列表')
+      store.disabled = false
+      const shot = await moduleImage(next, scene, art)
+      if (!visible()) return
+      const image = new Image()
+      image.alt = next.name
+      image.src = 'data:image/png;base64,' + shot.png
+      stage.replaceChildren(image)
+      stage.disabled = false
+      if (submit) submit.disabled = !missing.hidden
+    } catch (error) {
+      if (visible()) throw error
     }
-    if (current !== next || !stage.isConnected) return
-    const image = new Image()
-    image.alt = next.name
-    image.src = 'data:image/png;base64,' + shot.png
-    stage.replaceChildren(image)
-    submit.disabled = false
   }
-  function filter() {
+  function filter(preferred) {
     const q = search.value.trim().toLowerCase()
+    const showHidden = source !== 'game' || hidden.getAttribute('aria-pressed') === 'true'
     rows.innerHTML = items.map((item, i) => {
-      if (!`${item.name} ${item.description} ${item.source}`.toLowerCase().includes(q)) return ''
+      if (item.hidden && !showHidden) return ''
+      if (originFilter.value && item.origin !== originFilter.value) return ''
+      if (![item.name, item.description, item.source, item.identifier].join(' ').toLowerCase().includes(q)) return ''
       const count = `${item.count} 个对象` + (item.wires ? ` · ${item.wires} 根电线` : '')
-      return `<button class="library-entry" role="option" data-index="${i}">
+      const detail = [item.key && moduleSource(item), count].filter(Boolean).join(' · ')
+      const missing = item.missing?.length ? icon('triangle-alert', 15) : ''
+      return `<button class="library-entry" role="option" data-index="${i}" title="${esc(item.name + '\n' + detail)}">
         ${icon(item.wires ? 'cpu' : 'boxes')}<span class="lib-name"><strong class="truncate">${esc(item.name)}</strong>
-        <span class="tiny">${count}</span></span></button>`
-    }).join('') || empty('没有匹配的组合')
-    return select(rows.querySelector('[data-index]'))
+        <span class="tiny">${esc(detail)}</span></span>${missing}</button>`
+    }).join('') || empty(source === 'saved' && !items.length ? '组合库为空' : '没有匹配的组合', 'boxes')
+    const index = preferred ? items.findIndex((item) => (item.key || item.name) === preferred) : -1
+    const active = index >= 0 && rows.querySelector(`[data-index="${index}"]`)
+    const target = active || rows.querySelector('[data-index]')
+    target?.scrollIntoView({ block: 'nearest' })
+    return select(target)
   }
+  async function load(tab, preferred) {
+    const reload = source === tab
+    const previousOrigin = reload ? originFilter.value : ''
+    source = tab
+    expand(false)
+    layout.classList.remove('empty-library')
+    modal.querySelector('.dialog-error')?.remove()
+    for (const button of modal.querySelectorAll('[data-module-source]')) {
+      const selected = button.dataset.moduleSource === tab
+      button.classList.toggle('active', selected)
+      button.setAttribute('aria-pressed', String(selected))
+    }
+    if (canSave) modal.querySelector('[data-action=save-module]').hidden = tab !== 'saved'
+    if (submit) submit.disabled = true
+    remove.hidden = tab !== 'saved'
+    if (!reload) search.value = ''
+    originFilter.replaceChildren()
+    originFilter.parentElement.hidden = warnings.hidden = true
+    warnings.open = false
+    items = []
+    select(null)
+    rows.innerHTML = empty('正在读取组合…', 'boxes')
+    search.focus()
+    const args = tab === 'file' ? upload : tab === 'game' ? { source: 'game' } : {}
+    const pending = call('module_list', args)
+    request = pending
+    let result
+    try {
+      result = await pending
+    } catch (error) {
+      if (request !== pending || !stage.isConnected) return
+      rows.replaceChildren()
+      throw error
+    }
+    if (request !== pending || !stage.isConnected) return
+    items = result.items
+    layout.classList.toggle('empty-library', tab === 'saved' && !items.length)
+    if (tab === 'game') {
+      const labels = { local: '本地 Mod', mod: '创意工坊', vanilla: '原版' }
+      const choices = Object.entries(labels).filter(([key]) => items.some((item) => item.origin === key))
+      originFilter.innerHTML = '<option value="">全部来源</option>' + pickOptions(Object.fromEntries(choices), previousOrigin)
+      hidden.hidden = !items.some((item) => item.hidden)
+      originFilter.parentElement.hidden = hidden.hidden && choices.length < 2
+    }
+    if (result.warnings.length) {
+      warnings.innerHTML = `<summary>读取提示 · ${result.warnings.length}</summary>` +
+        result.warnings.map((w) => `<p class="notice">${esc(w)}</p>`).join('')
+      warnings.hidden = false
+    }
+    await filter(preferred)
+  }
+  for (const button of modal.querySelectorAll('[data-module-source]'))
+    button.onclick = () => {
+      if (source !== button.dataset.moduleSource) app.run(() => load(button.dataset.moduleSource))
+    }
+  hidden.onclick = () => app.run(() => {
+    const enabled = hidden.getAttribute('aria-pressed') !== 'true'
+    hidden.setAttribute('aria-pressed', String(enabled))
+    hidden.innerHTML = icon(enabled ? 'eye' : 'eye-off', 16)
+    return filter(current?.key)
+  })
+  $('#module-reload').onclick = () => app.run(() => load(source, current?.key || current?.name))
+  $('#module-xml').onclick = () => file.click()
+  file.onchange = () => app.run(() => {
+    const xml = file.files[0]
+    file.value = ''
+    if (xml && !/\.xml$/i.test(xml.name)) throw Error('请选择 .xml 组合文件')
+    return app.importFile(xml, point)
+  })
   rows.onclick = (ev) => {
     const row = ev.target.closest('[data-index]')
     if (row) app.run(() => select(row))
   }
-  search.oninput = () => app.run(filter)
+  search.oninput = originFilter.onchange = () => app.run(() => filter())
+  search.onkeydown = (ev) => {
+    if (ev.key === 'Enter' && !ev.isComposing && !submit && current?.key) store.click()
+    if (!['ArrowUp', 'ArrowDown'].includes(ev.key)) return
+    const active = rows.querySelector('[aria-selected=true]')
+    const row = ev.key === 'ArrowDown' ? active?.nextElementSibling : active?.previousElementSibling
+    if (row) {
+      ev.preventDefault()
+      row.scrollIntoView({ block: 'nearest' })
+      app.run(() => select(row))
+    }
+  }
+  name.onkeydown = (ev) => {
+    if (ev.key !== 'Enter' || ev.isComposing) return
+    ev.preventDefault()
+    ev.stopPropagation()
+    store.click()
+  }
   on('#remove-module', () => {
     const { name, token } = current
     dialog('删除组合', `<p>删除「${esc(name)}」？</p>`, cancel + ok('删除', 'trash-2'))
@@ -153,15 +299,22 @@ export async function modules(point) {
       await modules(point)
     })
   })
-  on('#confirm', async () => {
-    const { name, token } = current
-    await app.edit([{ op: 'paste', module: name, token, x, y }], '插入组合 · ' + name, {
+  on('#import-module', async () => {
+    if (!current?.key) return
+    if (!name.value.trim()) throw Error('请填写组合名称')
+    const result = await call('module_import', {
+      ...guard(base), ...reference(current), name: name.value.trim(), dryRun: false,
+    })
+    if (stage.isConnected) await load('saved', result.module.name)
+  })
+  if (submit) on('#confirm', async () => {
+    const item = current
+    await app.edit([{ op: 'paste', ...reference(item), x, y }], '插入组合 · ' + item.name, {
       expected: base, selectPasted: true,
     })
-    close()
+    if (stage.isConnected) close()
   })
-  search.focus()
-  await filter()
+  await load(initial)
 }
 function confirmAction(title, text, btn, run) {
   dialog(title, `<p>${esc(text)}</p>`, cancel + ok(btn))
@@ -196,7 +349,7 @@ export async function library() {
       <div id="library-preview" hidden></div>
     </div>`,
     '<span id="lib-count"></span><span class="spacer"></span>' +
-      actionBtn('import', 'upload', '导入文件', '导入蓝图或战役存档', 'outline') +
+      actionBtn('import', 'upload', '导入文件', '导入蓝图、战役存档或组合', 'outline') +
       actionBtn('new', 'file-plus-2', '新建蓝图', '新建蓝图', 'outline') +
       `<button type="button" class="solid" id="lib-open" disabled>${icon('folder-open', 17)}打开蓝图</button>`,
     'wide library'

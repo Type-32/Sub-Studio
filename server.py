@@ -46,6 +46,8 @@ class LocalEditor:
         self.last_access = time.monotonic()
         self.renderer = Renderer(port)
         self.installation = service_id()
+        self.requests = 0
+        self.stopping = False
 
     def create_server(self, idle=0):
         self.server = uvicorn.Server(
@@ -86,15 +88,20 @@ class LocalEditor:
             request.headers.get("origin") and request.headers.get("origin") != f"http://{host}"
         ):
             return JSONResponse({"error": "只接受本机编辑器的请求"}, status_code=403)
+        if self.stopping:
+            return JSONResponse({"error": "编辑服务正在退出。"}, status_code=503)
         self.last_access = time.monotonic()
         if not self.studio and request.url.path.startswith(("/api", "/texture/", "/preview/", "/hud/")):
             return JSONResponse({"error": self.error or "正在加载游戏和模组"}, status_code=503)
+        self.requests += 1
         try:
             response = await call_next(request)
         except Conflict as exc:
             return JSONResponse({"error": str(exc)}, status_code=409)
         except (KeyError, IndexError, TypeError, ValueError, OSError, OverflowError) as exc:
             return JSONResponse({"error": str(exc) or "参数不完整"}, status_code=400)
+        finally:
+            self.requests -= 1
         response.headers.setdefault("Cache-Control", "no-store")
         response.headers.update(
             {
@@ -117,6 +124,15 @@ class LocalEditor:
                 dirty=self.studio.status()["dirty"] if self.studio else False,
             )
         )
+
+    async def stop_for_update(self, request):
+        if "origin" in request.headers or request.headers.get("x-substudio-installation") != self.installation:
+            return Response(status_code=403)
+        if self.requests != 1 or self.studio.root is not None:
+            return Response(status_code=409)
+        self.stopping = True
+        self.server.should_exit = True
+        return Response(status_code=204)
 
     def catalog(self, request):
         studio = self.studio
@@ -181,7 +197,8 @@ class LocalEditor:
             raise ValueError("请求必须为 JSON 对象。")
         if args.get("action") == "snapshot":
             state = await run_in_threadpool(self.studio.dispatch, {"action": "status"})
-            if not (state["hasDocument"] or args.get("key") or args.get("module") or args.get("campaign") or args.get("mode") == "palette"):
+            if not (state["hasDocument"] or args.get("key") or args.get("module") or args.get("assemblyKey")
+                    or args.get("data") or args.get("campaign") or args.get("mode") == "palette"):
                 raise ValueError(NO_DOCUMENT)
             if "operations" in args or "session" in args or "revision" in args:
                 if args.get("session") != state["session"] or args.get("revision") != state["revision"]:
@@ -295,6 +312,7 @@ class LocalEditor:
 
         routes = [
             Route("/health", self.health),
+            Route("/api/update/exit", self.stop_for_update, methods=["POST"]),
             Route("/api/catalog", self.catalog),
             Route("/api/campaign", self.upload_save, methods=["POST"]),
             Route("/api/campaign/{token}", self.campaign, methods=["GET", "POST", "DELETE"]),

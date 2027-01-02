@@ -56,7 +56,7 @@ export function wirePoint(view, wire, point) {
       py = d + dy * t
     const dist = Math.hypot(x - px, y - py)
     if (dist < distance) {
-      nearest = { index: i, point: [Math.round(px), Math.round(py)] }
+      nearest = { index: i, point: [px, py] }
       distance = dist
     }
   }

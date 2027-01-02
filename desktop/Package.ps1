@@ -24,14 +24,14 @@ try {
         -p:EnableCompressionInSingleFile=true --artifacts-path "$temp\build" -o $release
     if ($LASTEXITCODE) { throw 'SubStudio 桌面版编译失败。' }
 
-    Copy-Item -LiteralPath "$root\Agent.cmd", "$PSScriptRoot\使用说明.txt" -Destination $release
+    Copy-Item -LiteralPath "$root\Agent.cmd" -Destination $release
     Copy-Item -LiteralPath "$PSScriptRoot\ReadCampaign.ps1" -Destination "$app\desktop"
     Copy-Item -LiteralPath "$root\Lucide-LICENSE.txt", "$root\PerlinNoise-NOTICE.txt" -Destination $licenses
     $modules = 'agent', 'installation', 'blueprint', 'campaign_import', 'campaign_output', 'catalog', 'changes',
         'device_ranges', 'edits', 'mod_loader', 'prefab_names', 'renderer', 'scene', 'selection_transform',
         'server', 'skinpack', 'studio', 'survey', 'textures', 'crew_paths', 'hull_checks', 'blueprint_checks',
         'fabrication', 'game_ui', 'auto_layout', 'auto_hulls', 'auto_waypoints', 'arrangement', 'circuit_layout', 'preferences',
-        'harbor', 'ship_settings', 'circuit_box', 'modules'
+        'harbor', 'ship_settings', 'circuit_box', 'modules', 'assemblies'
     foreach ($module in $modules) { Copy-Item -LiteralPath "$root\$module.py" -Destination $app }
     Get-ChildItem -LiteralPath "$root\web" -File | Where-Object Extension -In '.html','.css','.js','.svg','.webp' |
         Copy-Item -Destination "$app\web"
@@ -106,6 +106,10 @@ with browser_session() as browser:
         if ($LASTEXITCODE) { throw '内置 Chromium 渲染检查失败。' }
     } finally { Pop-Location }
     Get-ChildItem -LiteralPath "$runtime\browsers" -Filter '*.log' -Recurse -File | Remove-Item
+    $files = Get-ChildItem -LiteralPath $app -File -Recurse | ForEach-Object {
+        [IO.Path]::GetRelativePath($app, $_.FullName).Replace('\', '/')
+    }
+    [IO.File]::WriteAllLines("$app\.package-files", [string[]]$files, [Text.UTF8Encoding]::new($false))
     [IO.Compression.ZipFile]::CreateFromDirectory($release, "$temp\out.zip", 'Optimal', $true, [Text.Encoding]::UTF8)
     [IO.File]::Copy("$temp\out.zip", $zip, $false)
     Get-Item -LiteralPath $zip

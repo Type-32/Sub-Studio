@@ -46,6 +46,8 @@ function shortcutGroups() {
       'cable',
       [
         ['接线工具', 'C'],
+        ['沿水平或垂直方向布线', '接线时按住 Shift'],
+        ['在设备上放折点', '接线时 Ctrl + 单击'],
         ['撤回折点', 'Backspace'],
         ['放置路径点', 'N', !enabled && 'W'],
         ['吸附', 'B', !enabled && 'S'],

@@ -20,6 +20,7 @@ import { openLayout } from './auto-layout.js'
 import { installAnalysis } from './design-inspect.js'
 import { installArrangement } from './arrange.js'
 import { initPreferences } from './preferences.js'
+import { installUpdates } from './updates.js'
 import { editCircuit } from './circuit-tools.js'
 import { call, changeScene, loadCatalog, waitForStudio, guard } from './client.js'
 import { gestures, tools } from './gestures.js'
@@ -287,7 +288,8 @@ function chrome() {
     s.entities.length.toLocaleString('en-US') +
     ' 个对象' +
     (view.selection.size ? '  ·  已选 ' + view.selection.size : '  ·  ' + view.rooms.length + ' 个舱室')
-  $('#step').innerHTML = icon('grid-2x2', 14) + view.step + ' px'
+  $('#step').innerHTML = icon('grid-2x2', 14) + view.activeStep + ' px'
+  $('#step').title = view.mode === 'wires' ? '调整接线网格' : '调整吸附步长'
   const crossing = $('[data-action=crossing]')
   crossing.classList.toggle('active', app.crossing)
   crossing.setAttribute('aria-pressed', String(app.crossing))
@@ -746,13 +748,16 @@ async function importFile(file, point) {
   if (/\.save$/i.test(file.name)) return inspectCampaign(app, file, dlg.openDoc)
   if (app.scene.hasDocument && /\.(png|jpe?g|bmp|webp)$/i.test(file.name))
     return imageDialog(app, { file, point })
-  if (!/\.sub$/i.test(file.name)) throw Error('请选择 .sub 蓝图或 .save 战役存档')
+  const assembly = /\.xml$/i.test(file.name)
+  if (!assembly && !/\.sub$/i.test(file.name)) throw Error('请选择 .sub 蓝图、.save 存档或 .xml 组合')
+  if (assembly && file.size > 64 * 1024 * 1024) throw Error('组合文件超过 64 MiB')
   const data = await new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(reader.result.split(',')[1])
     reader.onerror = () => reject(reader.error)
     reader.readAsDataURL(file)
   })
+  if (assembly) return dlg.modules(point, 'file', { data, filename: file.name })
   await dlg.openDoc('import', { data })
 }
 
@@ -799,6 +804,7 @@ async function action(a, el) {
   if (a === 'new') return dlg.create()
   if (a === 'library') return dlg.library()
   if (a === 'import') return importDialog()
+  if (a === 'game-assemblies') return dlg.modules(null, 'game')
   if (a === 'texture' || a === 'skin') return imageDialog(app, { target: a === 'skin' ? e : null })
   if (a === 'restore-skin') return edit([{ op: 'skin', id: e.id, key: null }], '恢复原始贴图')
   if (a === 'properties') return dlg.properties()
@@ -854,12 +860,14 @@ async function action(a, el) {
         'step-' + n,
         'grid-2x2',
         n + ' px',
-        n === 16 ? '游戏网格' : '',
-        n === view.step,
+        n === (view.mode === 'wires' ? 8 : 16) ? '游戏网格' : '',
+        n === view.activeStep,
       ])
     )
   if (a.startsWith('step-')) {
-    view.step = +a.slice(5)
+    if (view.mode === 'wires') view.wireStep = +a.slice(5)
+    else view.step = +a.slice(5)
+    view.dirty = true
     app.snap = true
     await app.updateSnapSettings({ grid: true })
   }
@@ -975,12 +983,12 @@ async function finishEditing() {
   if (app.saving) await app.saving
 }
 let deciding = false
-async function closeDocument(host) {
+async function closeDocument(host, restart = false) {
   if (deciding) return
   deciding = true
   async function finish(discard = false) {
     if (app.scene.hasDocument) await call('close', { ...guard(app.scene), discard })
-    if (host) host.postMessage('close-approved')
+    if (host) host.postMessage(restart ? 'update-approved' : 'close-approved')
     else await refresh()
   }
   try {
@@ -988,7 +996,8 @@ async function closeDocument(host) {
     if (host) {
       const { held } = await navigator.locks.query()
       if (held.filter((l) => l.name === 'substudio-window').length > 1) {
-        host.postMessage('close-approved')
+        if (restart) throw Error('请先关闭其他 SubStudio 窗口。')
+        host.postMessage('close-window')
         return
       }
     }
@@ -1004,7 +1013,7 @@ async function closeDocument(host) {
     if (choice === 'discard') await finish(true)
   } catch (error) {
     if (error.status === 409) await refresh()
-    if (error instanceof TypeError && app.offline && host) host.postMessage('close-offline')
+    if (error instanceof TypeError && app.offline && host && !restart) host.postMessage('close-offline')
     else throw error
   } finally {
     deciding = false
@@ -1013,6 +1022,7 @@ async function closeDocument(host) {
 function desktopClose() {
   const host = window.chrome?.webview
   if (!host) return
+  if (!agentWindow) installUpdates(host)
   navigator.locks.request(
     'substudio-window',
     { mode: 'shared' },
@@ -1020,6 +1030,7 @@ function desktopClose() {
   )
   host.addEventListener('message', (ev) => {
     if (ev.data === 'request-close') run(() => closeDocument(host))
+    if (ev.data === 'request-update') run(() => closeDocument(host, true))
     if (ev.data === 'download-cancelled') toast('已取消导出', false, 'x')
     if (ev.data === 'download-failed') toast('导出失败，请检查保存位置并重试。', true)
     if (ev.data?.downloadPath) toast('文件已保存 · ' + ev.data.downloadPath)
@@ -1038,6 +1049,9 @@ function desktopClose() {
 }
 function events() {
   document.addEventListener('contextmenu', (event) => event.preventDefault())
+  document.addEventListener('pointerover', (event) => {
+    if (app.connecting && event.target.closest('[data-pin]')) draw()
+  })
   for (const i of $$('i[data-icon]')) i.outerHTML = icon(i.dataset.icon)
   $('#tools').innerHTML = Object.entries(tools)
     .map(
@@ -1192,6 +1206,8 @@ function expose() {
       return {
         ...guard(app.scene),
         ...viewState(),
+        wireGrid: app.scene.wireGrid,
+        wireStep: view.mode === 'wires' ? view.activeStep : undefined,
         clipboard: app.scene.clipboard ? { ...app.scene.clipboard } : null,
         viewport: { x: r.x, y: r.y, w: r.width, h: r.height, devicePixelRatio },
         turretArc: arcInfo(view.turretArc, r.x, r.y),
@@ -1302,6 +1318,7 @@ async function start() {
     sync()
   } catch (err) {
     console.error(err)
+    window.chrome?.webview?.postMessage('editor-start-failed')
     motion?.failed()
     $('#loading-message').innerHTML = esc(err.message) + '<br><button class="outline">重新连接</button>'
     $('#loading-message button').onclick = () => location.reload()

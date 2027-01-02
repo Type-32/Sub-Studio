@@ -309,6 +309,7 @@ class Catalog:
         self.packages: list[dict] = []
         self.manifests: list[Path] = []
         self.files: list[tuple[str, Path, str]] = []
+        self.assembly_files: list[tuple[_Package, Path, bool]] = []
         self.machine_prices = {}
         self.harbor = harbor.Catalog()
         self.texts: dict[str, str] = {}
@@ -465,6 +466,9 @@ class Catalog:
         for tag, filename, group in _active_files(pkg):
             path = self._path(filename, pkg)
             self.files.append((tag, path, pkg.name))
+            if tag.lower() == "itemassembly":
+                self.assembly_files.append((pkg, path, group))
+                continue
             if tag.lower() == "other" and path.suffix.lower() in (".tsv", ".csv"):
                 if not path.resolve().is_relative_to(pkg.manifest.parent.resolve()):
                     continue
