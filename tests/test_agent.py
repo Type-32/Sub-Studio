@@ -37,6 +37,22 @@ class AgentTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SUBSTUDIO_PORT"):
                     Client()
 
+    def test_activity_expires_without_retaining_user_arguments(self):
+        from agent_activity import AgentActivity
+
+        events = AgentActivity()
+        for key in ("slow", "one", "two"):
+            events.start(dict(kind="inspect", by="MCP", callId=key, path="private", count=3))
+            if key != "slow":
+                events.finish(key, "done")
+        pending, complete = events.read()["items"]
+        self.assertEqual((pending["state"], complete["repeat"]), ("running", 2))
+        self.assertNotIn("private", str(complete))
+        events.pending["slow"]["at"] -= 121
+        self.assertEqual(events.read()["items"][0]["state"], "interrupted")
+        events.finish("slow", "done")
+        self.assertEqual(events.read()["items"][0]["state"], "interrupted")
+
     def test_guards_before_connecting(self):
         async def exercise():
             client = Client(port=65535)
@@ -219,6 +235,7 @@ class AgentTests(unittest.TestCase):
                 return response.structuredContent
 
             initial = await call("overview")
+            self.assertEqual((await call("selection"))["state"], "noDocument")
             self.assertFalse(initial["hasDocument"])
             self.assertIsNone(initial["name"])
             mods = await call("overview", section="mods")
@@ -257,6 +274,18 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(preview["lightTime"], 0.25)
             self.assertEqual(stamp(await call("overview")), stamp(initial))
             before = await call("document", action="open", key=source["key"], **stamp(initial))
+            self.assertEqual((await call("selection", image=True))["state"], "noWindow")
+            self.assertEqual((await call("help", query="改接电线"))["items"][0]["operation"], "rewire")
+            rewire = await call("help", operation="rewire")
+            self.assertEqual(rewire["example"]["op"], "rewire")
+            field = await call("properties", id=274, component="Pump", key="MaxFlow", detail=True)
+            flow = field["components"][0]["fields"]["MaxFlow"]
+            self.assertEqual(flow["value"], "600")
+            self.assertTrue(flow["writable"])
+            self.assertEqual(stamp(field), stamp(before))
+            removal = await call("edit", operations=[dict(op="remove", ids=[328])], impact=True, **stamp(before))
+            self.assertEqual(removal["result"]["impact"]["collateral"]["count"], 10)
+            self.assertFalse(removal["result"]["committed"])
             for op, message in (
                 (dict(op="meta", attrs={"cargoCapacity": "104; ; ; ;"}), "货物容量"),
                 (dict(op="set", id=240, attrs={"SpriteColor": "255,255,; ;255,255"}), "贴图颜色"),
@@ -271,8 +300,16 @@ class AgentTests(unittest.TestCase):
             proposal = await call("save_options", ship={"price": 98765}, **stamp(before))
             self.assertEqual(proposal["ship"]["price"], 98765)
             self.assertFalse(proposal["committed"])
+            unavailable = await call("propose", operations=[dict(op="remove", ids=[328])],
+                                     label="核对拆线", **stamp(before))
+            self.assertEqual(unavailable["state"], "unavailable")
+            self.assertEqual((await call("proposal_status", id="unknown"))["state"], "expired")
+            note = await call("annotate", **stamp(before), items=[dict(id=274, pin="power_in", label="供电")])
+            self.assertTrue((await call("annotate", **stamp(before), clear=note["handle"]))["cleared"])
             self.assertEqual(stamp(before), stamp(await call("overview")))
             before = await self._turret_trial(call, before)
+            records = await call("history", source="MCP", details=True)
+            self.assertTrue(any(row.get("changes") for row in records["items"]))
             cabinets = await call("search", q="mediumwindowedsteelcabinet", contained=False)
             cabinet = cabinets["items"][0]["id"]
             container = (await call("inspect", ids=[cabinet]))["items"][0]["containers"][0]

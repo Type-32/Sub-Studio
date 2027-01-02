@@ -448,6 +448,158 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(state["revision"], after["revision"])
         self.assertEqual(self.editor.root.get("requiredcontentpackages"), "Vanilla")
 
+    def test_note_lifetime_and_invalid_targets(self):
+        op = dict(op="add", kind="Hull", rect=[0, 0, 32, 32])
+        n = self.call("edit", operations=[op], dryRun=False)["result"]["created"][0]
+        item = dict(id=n, label="舱室")
+        first = self.call("annotate", items=[item])
+        for invalid in ([], [item]*13, [dict(item, id=999)], [dict(item, pin="invalid")],
+                        [dict(point=[1, float("inf")], label="x")], [dict(item, label="x"*101)]):
+            with self.assertRaises(ValueError):
+                self.call("annotate", items=invalid)
+        self.assertEqual(self.call("annotations")["handle"], first["handle"])
+        second = self.call("annotate", items=[dict(point=[0, 0], label="中心")])
+        self.assertFalse(self.call("annotate", clear=first["handle"])["cleared"])
+        self.assertEqual(self.call("annotations")["handle"], second["handle"])
+        self.editor.collaboration.notes["until"] = 0
+        self.assertNotIn("items", self.call("annotations"))
+        self.call("annotate", items=[item])
+        self.call("edit", operations=[dict(op="remove", ids=[n])], dryRun=False)
+        self.assertNotIn("items", self.call("annotations"))
+        self.assertEqual(len(self.editor.undo_list), 2)
+
+    def test_review_race_receipts_and_one_undo(self):
+        from concurrent.futures import ThreadPoolExecutor
+        for window in ("a", "b"):
+            self.call("view", window=window, sequence=1, selected=[])
+        ops = [dict(op="add", kind="Hull", rect=[0, 0, 32, 32])]
+        review = self.call("propose", operations=ops, label="舱室", by="MCP")
+        with self.assertRaisesRegex(ValueError, "已有待审"):
+            self.call("propose", operations=ops)
+        ops[0]["rect"][2] = 99
+        before = self.editor.revision
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda w: self.call("proposal_apply", window=w, id=review["id"]), ("a", "b")))
+        self.assertEqual(replies[0], replies[1])
+        self.assertEqual(replies[0]["state"], "applied")
+        self.assertEqual(self.editor.revision, before + 1)
+        self.assertEqual(next(iter(self.editor.scene.entities.values()))["rect"][2], 32)
+        self.assertEqual(self.call("proposal_reject", window="b", id=review["id"]), replies[0])
+        self.assertEqual(self.call("proposal_status", id=review["id"]), replies[0])
+        self.assertEqual(self.editor.activity[0]["approvedBy"], "界面")
+        self.call("undo", by="ui")
+        self.assertFalse(self.editor.scene.entities)
+        self.assertFalse(self.editor.undo_list)
+        self.call("view", window="a", sequence=2, selected=[])
+        review = self.call("propose", operations=ops)
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda op: self.call(op, window="a", id=review["id"]),
+                                    ("proposal_apply", "proposal_reject")))
+        self.assertEqual(replies[0], replies[1])
+        self.assertEqual(len(self.editor.undo_list), int(replies[0]["state"] == "applied"))
+
+    def test_review_invalidates_on_selection_edits_assets_and_expiry(self):
+        op = dict(op="add", kind="Hull", rect=[0, 0, 32, 32])
+        ids = self.call("edit", operations=[op], dryRun=False)["result"]["created"]
+        move = [dict(op="move", ids=ids, dx=1, dy=0)]
+        for seq, reason in enumerate(("selection", "edit", "texture", "timeout", "close"), 1):
+            window = str(seq)
+            self.call("view", window=window, sequence=1, selected=ids, pin=reason!="selection")
+            token = self.call("selection")["selectionToken"]
+            proposal = self.call("propose", operations=move, selectionToken=token)
+            if reason == "edit":
+                self.call("edit", operations=[dict(op="meta", attrs={"description": "手工"})], dryRun=False)
+            elif reason == "texture":
+                out = BytesIO()
+                Image.new("RGB", (8, 8), "orange").save(out, "PNG")
+                self.call("texture", name="贴图", data=base64.b64encode(out.getvalue()).decode())
+            elif reason == "timeout":
+                self.editor.reviews.pending["until"] = 0
+            else:
+                self.call("view", window=window, sequence=2, selected=[], closed=reason=="close")
+            if reason == "close":
+                for old in range(1, seq):
+                    self.call("view", window=str(old), sequence=3, closed=True)
+            expected = "expired" if reason in ("timeout", "close") else "stale"
+            self.assertEqual(self.call("proposal_apply", id=proposal["id"], window=window)["state"], expected)
+            self.assertEqual(self.editor.scene.entities[ids[0]]["rect"][0], 0)
+
+    def test_review_compares_changes_beyond_display_cap(self):
+        hulls = [dict(op="add", kind="Hull", rect=[i*20, 0, 20, 20]) for i in range(81)]
+        ids = self.call("edit", operations=hulls, dryRun=False)["result"]["created"]
+        self.call("view", window="a", sequence=1, selected=ids)
+        review = self.call("propose", operations=[dict(op="move", ids=ids, dx=1, dy=0)])
+        shown = self.call("proposal_review", window="a", id=review["id"])
+        self.assertEqual(shown["details"]["omittedChanges"], 1)
+        # Simulate an effective default changing only the final (omitted) field on replay.
+        self.editor.reviews.pending["request"]["operations"].append(dict(op="move", id=ids[-1], dx=1, dy=0))
+        self.assertEqual(self.call("proposal_apply", window="a", id=review["id"])["state"], "stale")
+        self.assertEqual(self.editor.revision, review["revision"])
+
+    def test_history_details_report_omissions_and_scope(self):
+        root = new_design("主艇", "Player", "1.0", "Vanilla")
+        ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0")
+        self.call("import", data=base64.b64encode(encode(root)).decode(), discard=True)
+        hulls = [dict(op="add", kind="Hull", rect=[i*20, 0, 20, 20]) for i in range(82)]
+        ids = self.call("edit", operations=hulls, dryRun=False)["result"]["created"]
+        move = [dict(op="move", ids=ids, dx=1, dy=0)]
+        self.call("edit", operations=move, dryRun=False)
+        row = self.call("history", ids=ids[-1:], details=True)["items"][0]
+        self.assertEqual((row["omittedChanges"], row["omittedObjects"]), (2, 2))
+        self.call("scope", scope=0)
+        self.call("edit", operations=hulls[:1], dryRun=False)
+        old = self.call("history", entry=row["revision"], details=True)["items"][0]
+        self.assertFalse(any(obj["available"] for obj in old["objects"]))
+
+    def test_history_retention_reuse_and_author(self):
+        hull = dict(op="add", kind="Hull", rect=[0, 0, 110, 120])
+        change = self.call("edit", by="MCP", operations=[hull], dryRun=False)
+        n = change["result"]["created"][0]
+        self.call("undo", by="ui")
+        self.call("redo", by="CLI")
+        rows = self.call("history", ids=[n], details=True)["items"]
+        self.assertEqual([row["by"] for row in rows], ["CLI", "界面", "MCP"])
+        self.assertEqual(rows[1]["batch"], change["revision"])
+        self.call("edit", operations=[dict(op="remove", ids=[n])], dryRun=False)
+        again = self.call("edit", operations=[hull], dryRun=False)
+        self.assertEqual(again["result"]["created"], [n])
+        first = self.call("history", source="MCP", details=True)["items"][0]
+        self.assertFalse(first["objects"][0]["available"])
+        self.assertNotIn("objects", self.call("scene")["activity"][0])
+        for _ in range(40):
+            self.call("edit", operations=[dict(op="move", ids=[n], dx=1, dy=0)], dryRun=False)
+        report = self.call("history", limit=1, details=True)
+        self.assertEqual((report["evicted"], report["omitted"]), (5, 39))
+        self.assertTrue(report["items"][0]["objects"][0]["available"])
+        self.call("new", name="无记录", kind="Player", discard=True)
+        self.assertEqual(self.call("history")["items"], [])
+
+    def test_selection_requires_live_window_and_current_scope(self):
+        root = new_design("上下文", "Player", "1.0", "Vanilla")
+        ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0")
+        self.call("import", data=base64.b64encode(encode(root)).decode(), discard=True)
+        self.assertEqual(self.call("selection")["state"], "noWindow")
+        hull = dict(op="add", kind="Hull", rect=[0, 0, 110, 120])
+        ids = self.call("edit", operations=[hull], dryRun=False)["result"]["created"]
+        self.call("view", window="first", sequence=2, selected=ids, pin=True)
+        token = self.call("selection")["selectionToken"]
+        self.call("view", window="first", sequence=1, selected=[])
+        self.assertEqual(self.call("selection")["ids"], ids)
+        self.call("scope", scope=0)
+        self.assertNotIn("selectionToken", self.call("selection"))
+        self.call("view", window="first", sequence=3, selected=[])
+        self.assertEqual(self.call("selection")["state"], "empty")
+        ids = self.call("edit", operations=[hull], dryRun=False)["result"]["created"]
+        self.call("view", window="first", sequence=4, selected=ids)
+        self.assertNotEqual(token, self.call("selection")["selectionToken"])
+        self.call("undo")
+        self.assertEqual(self.call("selection")["state"], "missing")
+        self.call("view", window="first", sequence=5, selected=[])
+        self.editor.collaboration.windows["first"]["seen"] -= 6
+        self.assertEqual(self.call("selection")["state"], "delayed")
+        self.editor.collaboration.windows["first"]["seen"] -= 7
+        self.assertEqual(self.call("selection")["state"], "noWindow")
+
     def test_undo_in_linked_sub_keeps_geometry_and_clears_deleted_selection(self):
         root = new_design("主艇", "Player", "1.0", "Vanilla")
         ET.SubElement(root, "LinkedSubmarine", name="附艇", dimensions="0,0")

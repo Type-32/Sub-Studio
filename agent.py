@@ -5,6 +5,8 @@ import gzip
 import http.client
 import json
 import os
+import secrets
+from contextlib import asynccontextmanager, suppress
 import subprocess
 import sys
 import time
@@ -16,6 +18,7 @@ from zipfile import is_zipfile
 
 from blueprint import atomic_save
 from installation import BASE, editor_port, service_id
+from operation_help import lookup
 
 TEXTURES = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
 Mode = Literal["agent", "design", "rooms", "wires", "paths", "clean"]
@@ -53,6 +56,9 @@ MODES = {
     "wire": "只看一根电线",
 }
 INSTRUCTIONS = (
+    "玩家说“这些”时先调用 selection，只在 state=ready 时使用其 ids，pinned 为明确提供的选区。不要把空选区当作全艇。"
+    "用 history 查当前蓝图近期修改，details=true 返回字段和接线差异，注意省略和淘汰计数。"
+    "用 help(query='改接电线') 找操作，help(operation='rewire') 查单项示例。用 properties(id=274,component='Pump') 核对可写字段。"
     "优先调用 survey 看舱室分布和功能系统，或按任务一次取得匹配设备、参数、接线和位置图。"
     "例如 survey(room='压载舱',system='pumps',side='right')。复用响应中的 session 和 revision。"
     "overview 可查当前文档状态与玩家视野，snapshot 查看蓝图。"
@@ -72,8 +78,10 @@ INSTRUCTIONS = (
     "预览其他蓝图时先查 library，再将蓝图库中的 key 传给 snapshot，不会切换当前文档。"
     "添加部件前可以先查 prefabs，再将候选 key 传给 snapshot(mode='palette',keys=[...]) 查看实物。"
     "游戏坐标 X 向右，Y 向上，rect 为 [左,上,宽,高]。"
-    "将 operations 交给 snapshot 预览图像或 edit(dryRun=true) 检查变更，"
+    "将 operations 交给 snapshot 预览图像或 edit(dryRun=true,impact=true) 核对直接、连带变化和诊断，"
     "确认后以相同 session、revision 和操作调用 edit(dryRun=false)，再截图复核。"
+    "需要玩家在编辑器审阅时改用 propose，可传 selectionToken。用 proposal_status(id) 查结果，切勿另行提交或自动重试。"
+    "用 annotate 在画布上临时解释设备、端口或建议接线，不修改蓝图，不移动视野。"
     "遇到版本冲突请重读现状。编辑示例见 overview(section='schema')。"
     "可选用本机服务的 /?agent=1 直接操作带标签的画布。普通桌面界面不显示 Agent 开关。"
     "自定义图片先用 import_texture 暂存，再用 add 放置装饰，或用 skin 为单件物品或结构更换外观。"
@@ -382,14 +390,53 @@ def _compact(values):
 
 
 class Client:
-    def __init__(self, port=None):
+    def __init__(self, port=None, *, source="CLI"):
+        self.source = source
+        self.call_id = None
         self.port = editor_port(port)
         self.origin = f"http://127.0.0.1:{self.port}"
         self.installation = service_id()
         self.lock = asyncio.Lock()
 
+    @asynccontextmanager
+    async def _activity(self, request):
+        async with self.lock:
+            await self._ready()
+            kind = request["action"]
+            if kind in ("status", "history", "proposal_status"):
+                yield
+                return
+            if kind == "analyze":
+                kind = request.get("mode")
+            if (kind in ("edit", "generate", "module_insert", "module_save", "module_delete")
+                    and request.get("dryRun", True)) or (kind == "publish" and request.get("update") and not request.get("confirmation")):
+                kind = "preview"
+            key = secrets.token_hex(10)
+            targets = request.get("operations") or request.get("ids")
+            start = dict(action="agent_start", callId=key, kind=kind, by=self.source,
+                         count=len(targets) if isinstance(targets, list) else 0)
+            await asyncio.to_thread(self._request, start)
+            self.call_id = key
+            outcome = "interrupted"
+            try:
+                yield
+                outcome = "done"
+            except ValueError:
+                outcome = "invalid"
+                raise
+            except (OSError, RuntimeError, http.client.HTTPException):
+                outcome = "failed"
+                raise
+            finally:
+                self.call_id = None
+                # Never turn a successful write into a retry because the indicator lost its connection.
+                with suppress(OSError, RuntimeError, ValueError, http.client.HTTPException):
+                    await asyncio.to_thread(self._request, dict(action="agent_end", callId=key, outcome=outcome))
+
     def _request(self, data=None):
         if data is not None:
+            if self.call_id and data["action"] in ("edit", "undo", "redo", "save_options", "module_insert", "propose"):
+                data = dict(data, by=self.source, callId=self.call_id)
             return self._send("POST", "/api", data)
         health = self._send("GET", "/health")
         if health.get("service") != "SubStudio":
@@ -548,6 +595,8 @@ class Client:
         action = data["action"]
         if action == "schema":
             return schema()
+        if action == "help":
+            return lookup(schema() if data.get("operation") else None, data.get("query", ""), data.get("operation"))
         if "hypothetical" in data and (action not in ("analyze","snapshot") or data.get("mode")!="coverage"):
             raise ValueError("试装仅适用于 coverage 射界分析")
         if action == "analyze":
@@ -564,8 +613,7 @@ class Client:
             if destination not in (None, "desktop", "local"):
                 raise ValueError("请选择桌面或本地 Mod。")
             source = await asyncio.to_thread(_campaign_save, data.get("path"))
-            async with self.lock:
-                await self._ready()
+            async with self._activity(request):
                 return await asyncio.to_thread(self._extract_submarine, source, destination)
         if action == "snapshot":
             sources = sum(("key" in data, "module" in data, "assemblyKey" in data or "assemblyPath" in data))
@@ -576,6 +624,10 @@ class Client:
             "save_options",
             "trace",
             "survey",
+            "selection",
+            "proposal_status",
+            "history",
+            "properties",
             "overview",
             "status",
             "inspect",
@@ -608,11 +660,10 @@ class Client:
             if not isinstance(keys, list) or not 1 <= len(keys) <= 24:
                 raise ValueError("palette 需要 1 至 24 个 prefabs 结果中的 key。")
         target = _prepare_transfer(data)
-        async with self.lock:
-            await self._ready()
+        async with self._activity(request):
             if action == "generate":
                 return await self._generate(data)
-            if action == "survey":
+            if action in ("survey", "selection"):
                 report = await asyncio.to_thread(self._request, data)
                 if data.get("image") and (report.get("items") or report.get("rooms")):
                     picture = await self._render(dict(mode="survey", report=report), report)
@@ -653,7 +704,7 @@ def mcp_server():
     from mcp.server.fastmcp import FastMCP
     from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 
-    client = Client()
+    client = Client(source="MCP")
     app = FastMCP("SubStudio", instructions=INSTRUCTIONS, log_level="WARNING")
     read = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     change = ToolAnnotations(readOnlyHint=False, openWorldHint=False)
@@ -678,6 +729,49 @@ def mcp_server():
         section: Literal["overview", "status", "diagnose", "packages", "mods", "schema"] = "overview",
     ) -> dict[str, Any]:
         return await client.call({"action": section})
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False),
+              description='替换本艇临时标注（最多12条，2分钟）。示例 items=[{"id":274,"pin":"power_in","label":"检查供电","to":{"id":328,"pin":"power"}}]。也可用 point=[x,y]，severity=info/warning。单传 clear=handle 清除。')
+    async def annotate(session: str, revision: int, items: list[dict[str, Any]] | None = None,
+                       clear: str | None = None) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="annotate", session=session, revision=revision,
+                                               items=items, clear=clear)))
+
+    @app.tool(annotations=change, description="将一批 edit 操作交给玩家在编辑器审阅，不提交。selectionToken 绑定选区。没有窗口时用普通预演。")
+    async def propose(session: str, revision: int, operations: list[dict[str, Any]], label: str,
+                      selectionToken: str | None = None) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="propose", session=session, revision=revision,
+                                               operations=operations, label=label, selectionToken=selectionToken)))
+
+    @app.tool(annotations=read, description="查询提案状态：pending/applied/rejected/stale/expired/failed。应用后返回提交版本。")
+    async def proposal_status(id: str) -> dict[str, Any]:
+        return await client.call(dict(action="proposal_status", id=id))
+
+    @app.tool(annotations=read, description="按中英文关键词查找 edit 操作，或传 operation 查参数、约束和示例。required 中的数组表示至少选一项。")
+    async def help(query: str = "", operation: str | None = None) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="help", query=query, operation=operation)))
+
+    @app.tool(annotations=read, description="查对象或组件的 set 属性、默认值、限制。index 从 0 开始。key 限定字段，detail 附属性说明。")
+    async def properties(id: int, component: str | None = None, index: int | None = None,
+                         key: str | None = None, detail: bool = False) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="properties", id=id, component=component,
+                                               index=index, key=key, detail=detail)))
+
+    @app.tool(annotations=read, description="查本次打开蓝图的修改历史。entry 为指定版本；sinceRevision 含该版本。evicted 为已淘汰数。")
+    async def history(source: Literal["MCP", "CLI", "界面", "未知"] | None = None,
+                      ids: list[int] | None = None, entry: int | None = None, sinceRevision: int = 0,
+                      details: bool = False, limit: int = 10) -> dict[str, Any]:
+        return await client.call(_compact(dict(action="history", source=source, ids=ids, entry=entry,
+                                               sinceRevision=sinceRevision, details=details, limit=limit)))
+
+    @app.tool(annotations=read, description=(
+        "读取玩家固定或最近上报的选区。只有 ready 可用，多个窗口不一致时请玩家固定。"
+        "ids 为全部编号，items 分页；details 展开接线与诊断，image 附位置图。"
+    ))
+    async def selection(details: bool = False, image: bool = False, limit: int = 20, offset: int = 0) -> CallToolResult:
+        return illustrated(await client.call(dict(
+            action="selection", details=details, image=image, limit=limit, offset=offset,
+        )))
 
     @app.tool(
         annotations=change,
@@ -1106,11 +1200,12 @@ def mcp_server():
             "Hull 表示舱室。外观操作 skin 的 key 使用 import_texture 的结果，key=null 恢复单件原外观。\n"
             "示例 [{\"op\":\"add\",\"identifier\":\"pump\",\"x\":16,\"y\":64,\"as\":\"p\"},\n"
             "{\"op\":\"set\",\"id\":\"p\",\"component\":\"Pump\",\"attrs\":{\"MaxFlow\":150}}]。\n"
-            "返回新建、修改、删除的 ID、别名和新增问题。提交后可整批撤销，不自动保存。"
+            "返回新建、修改、删除的 ID、别名和新增问题。impact=true 附连带变化、依赖与诊断差异，不模拟游戏。提交后可整批撤销，不自动保存。"
         ),
     )
     async def edit(
-        session: str, revision: int, operations: list[dict[str, Any]], dryRun: bool = True, label: str = ""
+        session: str, revision: int, operations: list[dict[str, Any]], dryRun: bool = True, label: str = "",
+        impact: bool = False,
     ) -> dict[str, Any]:
         return await client.call(
             dict(
@@ -1120,6 +1215,7 @@ def mcp_server():
                 operations=operations,
                 dryRun=dryRun,
                 label=label,
+                impact=impact,
             )
         )
 
@@ -1371,10 +1467,10 @@ async def cli(options):
             raise ValueError("请求中的 out 与 --out 路径不一致。")
         out = data.pop("out")
     if out is not None:
-        if data.get("action") not in ("snapshot", "export", "survey", "generate", "analyze"):
-            raise ValueError("--out 用于 survey、generate、analyze、snapshot 和 export。")
+        if data.get("action") not in ("snapshot", "export", "survey", "generate", "analyze", "selection"):
+            raise ValueError("--out 用于 survey、selection、generate、analyze、snapshot 和 export。")
         data["path"] = out
-    picture = data.get("action") in ("survey", "generate", "analyze")
+    picture = data.get("action") in ("survey", "generate", "analyze", "selection")
     if picture:
         data["image"] = bool(data.get("path"))
     if data.get("action") == "snapshot" or picture and data["image"]:

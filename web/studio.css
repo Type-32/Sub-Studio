@@ -907,6 +907,63 @@ footer button {
   color: var(--muted);
   font-size: 11px;
 }
+#agent-notes {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+#agent-notes span {
+  position: absolute;
+  padding: 4px 7px;
+  background: var(--surface);
+  color: var(--ink);
+  border-left: 3px solid #2faec0;
+  box-shadow: var(--shadow);
+  font-size: 12px;
+}
+#agent-notes span.warning {
+  border-color: #ef9421;
+}
+#agent-notes svg {
+  stroke: #7af2ff;
+  stroke-width: 1.5;
+  fill: none;
+}
+#agent-notes .suggestion {
+  stroke: #ffcc00;
+  stroke-dasharray: 2 6;
+  stroke-width: 3;
+}
+#clear-notes {
+  top: 34px;
+  right: 12px;
+  bottom: auto;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+#agent-pin, #agent-status {
+  white-space: nowrap;
+  padding: 0 6px;
+  color: var(--accent);
+}
+#agent-activity {
+  inset: auto 12px calc(var(--foot) + 6px) auto;
+  margin: 0;
+  max-height: 45vh;
+  padding: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  border: var(--border);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  line-height: 2;
+}
+@media (max-width: 1100px) {
+  .foot-main:has(#agent-status:not([hidden])) :is(#counts, #pointer) {
+    display: none;
+  }
+}
 #focus-controls {
   display: none;
 }

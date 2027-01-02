@@ -24,6 +24,8 @@ import { installUpdates } from './updates.js'
 import { editCircuit } from './circuit-tools.js'
 import { call, changeScene, loadCatalog, waitForStudio, guard } from './client.js'
 import { gestures, tools } from './gestures.js'
+import { installReview } from './review.js'
+import { installAnnotations } from './annotations.js'
 import { imageDialog } from './textures.js'
 import { pickFile } from './import-files.js'
 import { importDialog, inspectCampaign, releaseCampaign } from './campaign.js'
@@ -114,6 +116,36 @@ const modeIcons = {
 }
 const modeKeys = { design: '', wires: 'C', rooms: '', paths: 'N', clean: 'P' }
 const same = (a, b) => a.session === b.session && a.revision === b.revision
+const windowId = agentWindow ? null : crypto.randomUUID()
+let viewSequence = 0
+let selectionKey
+const pinButton = $('#agent-pin')
+const syncReview = windowId && installReview(app, windowId)
+const drawNotes = windowId && installAnnotations(app)
+function showPin({ pinned }) {
+  pinButton.hidden = !pinned
+  if (pinned) {
+    pinButton.dataset.token = pinned.token
+    pinButton.textContent = `Agent · 已固定 ${pinned.count} · 取消`
+  }
+}
+if (windowId) {
+  app.pinSelection = async (ids) => {
+    if (ids.join() !== app.getIds().join()) throw Error('选区已变化，请重新选择')
+    const state = await sendView(true)
+    if (state?.pinned) toast('已固定选区，连接本机的助手可读取并传给模型服务')
+  }
+  pinButton.onclick = () => run(async () => {
+    await call('unpin', { ...guard(app.scene), token: pinButton.dataset.token })
+    pinButton.hidden = true
+  })
+  window.addEventListener('pagehide', () => {
+    if (!app.scene?.hasDocument) return
+    fetch('/api', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'view', ...guard(app.scene), window: windowId, sequence: ++viewSequence, closed: true })
+    }).catch(() => {})
+  })
+}
 function notifyError(err) {
   if ($('#modal').open) {
     let box = $('.dialog-error')
@@ -187,6 +219,7 @@ function draw() {
       const announce = announceLighting && !view.lightMap?.current(view)
       announceLighting = false
       view.draw(announce ? 0 : lightStatus.hidden ? Infinity : 10)
+      if (drawNotes) drawNotes()
       const preparing = view.lighting && (announce || !!view.lightMap?.pending)
       showLightStatus(preparing)
       const flowing = motion && (view.analysis?.animated || (!view.navigating && view.scrolling))
@@ -215,7 +248,11 @@ function draw() {
         minimap()
         app.lastView = key
         clearTimeout(viewTimer)
-        viewTimer = setTimeout(() => sendView().catch(() => {}), 190)
+        if (windowId) {
+          const selected = app.getIds().join()
+          if (selectionKey !== selected) sendView().catch(() => {})
+          else viewTimer = setTimeout(() => sendView().catch(() => {}), 190)
+        }
       }
     })
 }
@@ -229,9 +266,14 @@ function viewState() {
     tool: app.toolName,
   }
 }
-async function sendView() {
-  if (app.scene?.hasDocument && !app.busy && !agentWindow)
-    await call('view', { ...guard(app.scene), ...viewState() })
+async function sendView(pin = false) {
+  if (!app.scene?.hasDocument || !windowId) return
+  const sequence = ++viewSequence
+  const camera = viewState()
+  selectionKey = camera.selected.join()
+  const state = await call('view', { ...guard(app.scene), ...camera, window: windowId, sequence, pin })
+  if (viewSequence === sequence && same(state, app.scene)) showPin(state)
+  return state
 }
 function resize() {
   const r = board.getBoundingClientRect()
@@ -413,6 +455,7 @@ function cancel() {
     return
   }
   if (app.toolName !== 'select' || app.prefab) tool('select')
+  else if (app.dismissNotes?.()) return
   else if (view.mode !== 'design') mode('design')
   else select([])
 }
@@ -501,7 +544,7 @@ function select(ids, { focus = false, keepTab = false, device = null } = {}) {
   }
   if (!focusLayout && valid.length && !device && innerWidth > 960) expand('right')
   app.selectionCoverage?.()
-  if (app.right === 'checks') renderDevice(app)
+  if (app.right === 'checks' || app.right === 'history') renderDevice(app)
   else renderRight()
   chrome()
   draw()
@@ -545,6 +588,10 @@ async function refresh(force = false, opts = {}) {
     clearArt()
   }
   if (reset && focusLayout) toggleFocus(true)
+  if (reset) {
+    selectionKey = null
+    pinButton.hidden = true
+  }
   if (s.document !== current?.document && panelLimit() === 2)
     $('#studio').classList.toggle('no-right', hideInspector())
   app.scene = s
@@ -1173,17 +1220,54 @@ function events() {
   for (const limit of [740, 960])
     matchMedia('(max-width:' + limit + 'px)').addEventListener('change', compact)
 }
+const activityButton = $('#agent-status')
+const activityPanel = $('#agent-activity')
+let agentSerial = 0, lastAgentEdit, activityTimer
+activityPanel.addEventListener('toggle', () => {
+  if (!activityPanel.matches(':popover-open') && !activityTimer) activityButton.hidden = true
+})
+async function syncActivity(state) {
+  if (agentSerial === (state.agentSerial || 0) && !app.offline) return
+  const { items, serial } = await call('agent_activity')
+  agentSerial = serial
+  lastAgentEdit = items.find((item) => item.revision)?.revision
+  const words = { running: '进行中', done: '完成', invalid: '未通过校验', failed: '服务错误', interrupted: '连接中断，结果未确认' }
+  const describe = (row) => `${row.source} · ${row.name}${row.count ? ' ' + row.count : ''} · ${words[row.state]}`
+  activityPanel.innerHTML = '<strong>Agent 活动</strong>' + items.map((row) =>
+    `<div>${esc(describe(row))}${row.repeat ? ' ×' + row.repeat : ''}${row.revision ? ' · R' + row.revision : ''}</div>`
+  ).join('')
+  clearTimeout(activityTimer)
+  const latest = items[0]
+  if (!latest || (latest.state !== 'running' && latest.ageMs > 8000)) {
+    activityButton.hidden = true
+    return
+  }
+  activityButton.hidden = false
+  activityButton.textContent = describe(latest)
+  activityTimer = latest.state === 'running' ? -1 : setTimeout(() => {
+    activityTimer = null
+    if (!activityPanel.matches(':popover-open')) activityButton.hidden = true
+  }, 8000)
+}
 async function sync() {
   if (!app.busy && app.scene) {
     try {
       const lastClipboard = app.scene.clipboard
-      const state = await call('status')
+      const sequence = viewSequence
+      const state = await call('status', windowId ? { window: windowId, sequence } : {})
+      if (windowId && sequence === viewSequence && same(state, app.scene)) {
+        showPin(state)
+        if (state.reportView && state.hasDocument) await sendView()
+      }
+      if (windowId) await syncActivity(state)
+      if (windowId) syncReview(state)
+      if (windowId) await app.syncNotes(state)
       await app.syncPreferences(state)
       if (same(state, app.scene) && app.scene.clipboard === lastClipboard) app.scene.clipboard = state.clipboard
       if (!same(state, app.scene) || state.catalogRevision !== app.scene.catalogRevision) {
         if (!document.querySelector('dialog[open]')) {
           await refresh()
-          if (state.hasDocument) toast('蓝图已更新')
+          if (state.hasDocument && state.revision !== lastAgentEdit) toast('蓝图已更新')
         }
       } else if (state.focusSerial !== appliedFocus) agentFocus(state)
       if (app.offline) {
@@ -1193,6 +1277,8 @@ async function sync() {
     } catch {
       if (!app.offline) {
         toast('与本地编辑服务的连接中断', true)
+        activityButton.hidden = true
+        activityPanel.hidePopover()
         app.offline = true
       }
     }

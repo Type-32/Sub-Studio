@@ -70,6 +70,21 @@ class ModuleTests(unittest.TestCase):
         data = base64.b64encode(encode(ET.fromstring(xml))).decode()
         self.call("import", data=data, discard=True)
 
+    def test_review_rejects_changed_paste_sources(self):
+        self.call("view", window="local", sequence=1, selected=[2])
+        self.call("copy", ids=[2])
+        preview = self.call("propose", operations=[dict(op="paste", x=200, y=180)])
+        self.call("copy", ids=[3])
+        self.assertEqual(self.call("proposal_apply", window="local", id=preview["id"])["state"], "stale")
+        saved = self.call("module_save", name="泵", ids=[2], dryRun=False)["module"]
+        review = self.call("propose", operations=[dict(op="paste", module="泵")])
+        self.call("module_delete", name="泵", token=saved["token"], dryRun=False)
+        self.call("module_save", name="泵", ids=[3], dryRun=False)
+        response = self.call("proposal_apply", window="local", id=review["id"])
+        self.assertEqual(response["state"], "stale")
+        self.assertFalse(self.editor.undo_list)
+        self.assertEqual(self.editor.revision, review["revision"])
+
     def test_preview_insert_into_linked_sub_and_undo(self):
         token = self.call("copy", ids=[3])["clipboard"]["token"]
         revision = self.editor.revision

@@ -11,6 +11,7 @@ from catalog import GAME_COLORS, RGBA_FIELDS, _vector, item_lights
 
 MAX_ID = 65531
 MAX_STACK = 63
+_INT_RANGE = (-2147483648, 2147483647)
 
 _PREFAB_DATA = frozenset(
     """
@@ -29,6 +30,8 @@ _REF_FIELDS = frozenset(
 """.split()
 )
 _WAY_LINK = re.compile(r"linkedto(\d+)", re.I)
+_ATTRIBUTE_KEY = re.compile(r"[^\W\d][\w.-]*")
+_TERMINAL_FIELD = re.compile(r"(?:msg|color|welcomemessage)\d+")
 _CAMPAIGN_IDS = {
     "controller": "PermanentSaveId",
     "workstationcomponent": "GeneratorId",
@@ -91,7 +94,7 @@ def _number(value, label):
 
 def _integer(value, label):
     n = _number(value, label)
-    if not isinstance(n, int) or not -2147483648 <= n <= 2147483647:
+    if not isinstance(n, int) or not _INT_RANGE[0] <= n <= _INT_RANGE[1]:
         raise ValueError(f"{label} 需要 32 位整数")
     return n
 
@@ -899,6 +902,14 @@ _TEXT_FIELDS = frozenset(
 )
 
 
+_EDITABLE_FIELDS = {
+    kind: _COMPONENT_FIELDS | {
+        k.lower(): k for k in (*defaults, *_COMPONENT_EXTRAS.get(kind, "").split())
+    }
+    for kind, defaults in _EDITABLE.items()
+}
+
+
 def _attribute_name(element, key, definition):
     field = key.lower()
     kind = element.tag.lower()
@@ -908,14 +919,12 @@ def _attribute_name(element, key, definition):
         return _key(definition, key)
     if field == "maxflow" and kind != "pump":
         raise ValueError(f"{element.tag} 没有属性 {key}，请指定 component=Pump")
-    if kind == "terminal" and re.fullmatch(r"(?:msg|color|welcomemessage)\d+", field):
+    if kind == "terminal" and _TERMINAL_FIELD.fullmatch(field):
         return field
     if element.tag in _ENTITY_FIELDS:
         fields = _ENTITY_FIELDS[element.tag]
-    elif kind in _EDITABLE:
-        fields = _COMPONENT_FIELDS | {
-            k.lower(): k for k in (*_EDITABLE[kind], *_COMPONENT_EXTRAS.get(kind, "").split())
-        }
+    elif kind in _EDITABLE_FIELDS:
+        fields = _EDITABLE_FIELDS[kind]
     else:
         return _FIELD_NAMES.get(field, key)
     if field in fields:
@@ -1073,6 +1082,31 @@ def _numeric_fields():
 
 
 _NUMERIC_FIELDS = _numeric_fields()
+_INT_LIMITS = {
+    "qualitylevel": (0, 3),
+    "shotsperburst": (1, 100),
+    "maximumamount": (0, _INT_RANGE[1]),
+    "maximumamountinarea": (0, _INT_RANGE[1]),
+}
+_FLOAT_MAX = 3.4028235e38
+_ATTRIBUTE_LIMITS = {
+    "spritedepth": (0, 1),
+    "conditionpercentage": (0, 100),
+}
+_COMPONENT_LIMITS = {
+    ("wire", "width"): (0.01, 10),
+    ("delaycomponent", "delay"): (0, 60),
+    ("turret", "reload"): (0, 1000),
+    ("turret", "delaybetweenbursts"): (0, 1000),
+    ("electricaldischarger", "reload"): (0, 60),
+    ("turret", "maxchargetime"): (0, None),
+    ("rangedweapon", "maxchargetime"): (0, None),
+}
+_BOOLEAN_FIELDS = {
+    "wire": {"usespritedepth", "noautolock", "locked"},
+    "circuitbox": {"locked"},
+}
+_SWITCHES = {"pump", "lightcomponent"}
 
 
 def _validate_property(kind, key, value):
@@ -1092,13 +1126,9 @@ def _validate_property(kind, key, value):
         if not fields or field not in fields:
             return
         number_type = fields[field]
-        label, low, high = key, -2147483648, 2147483647
-        if field == "qualitylevel":
-            low, high = 0, 3
-        elif field == "shotsperburst":
-            low, high = 1, 100
-        elif field in ("maximumamount", "maximumamountinarea"):
-            low = 0
+        label = key
+        if number_type is int:
+            low, high = _INT_LIMITS.get(field, _INT_RANGE)
     if number_type is int:
         if isinstance(value, str) and not re.fullmatch(r"[+-]?[0-9]+", value.strip()):
             raise ValueError(f"{label} 需要整数")
@@ -1107,7 +1137,7 @@ def _validate_property(kind, key, value):
     else:
         if isinstance(value, str) and not _DECIMAL.fullmatch(value.strip()):
             raise ValueError(f"{label} 需要有效数字")
-        if abs(_number(value, label)) > 3.4028235e38:
+        if abs(_number(value, label)) > _FLOAT_MAX:
             raise ValueError(f"{label} 超出游戏浮点数范围")
 
 
@@ -1134,26 +1164,41 @@ def _validate_properties(root):
                     check(component, entity)
 
 
+def _reference_field(kind, field):
+    return (
+        field in _REF_FIELDS
+        or _WAY_LINK.fullmatch(field)
+        or (kind == "section" and field == "i")
+        or (kind == "controller" and field == "permanentsaveid")
+    )
+
+
+def _write_restriction(element, field):
+    if element.tag in {"Item", "Structure", "Gap", "Hull"}:
+        if field in ("x", "y", "width", "height"):
+            return "请用 rect 修改实体的位置和尺寸，或使用 move 平移"
+    elif field == "rect":
+        return "只有带矩形边界的实体支持 rect"
+    if element.tag == "Item" and field == "condition" and _get(element, "conditionpercentage"):
+        return "游戏优先读取 conditionpercentage，请用这个属性设置耐久度百分比"
+
+
 def _attrs(element, values, *, meta=False, definition=None):
     if not isinstance(values, dict):
         raise ValueError("attrs 应为属性名和值组成的对象")
     seen = set()
     needs_override_sync = False
+    kind = element.tag.lower()
     for key, value in values.items():
-        if not isinstance(key, str) or not re.fullmatch(r"[^\W\d][\w.-]*", key):
+        if not isinstance(key, str) or not _ATTRIBUTE_KEY.fullmatch(key):
             raise ValueError(f"XML 属性名无效：{key}")
         field = key.lower()
         if field in seen:
             raise ValueError(f"属性 {key} 重复，属性名不区分大小写")
         seen.add(field)
-        if (
-            field in _REF_FIELDS
-            or _WAY_LINK.fullmatch(key)
-            or (element.tag.lower() == "section" and field == "i")
-            or (element.tag.lower() == "controller" and field == "permanentsaveid")
-        ):
+        if _reference_field(kind, field):
             raise ValueError(f"{key} 为标识或引用字段，请使用对应的编辑操作")
-        _validate_property(element.tag.lower(), key, value)
+        _validate_property(kind, key, value)
         if isinstance(value, bool):
             value = str(value).lower()
         elif isinstance(value, list):
@@ -1164,9 +1209,9 @@ def _attrs(element, values, *, meta=False, definition=None):
             r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", value
         ):
             raise ValueError(f"{key} 需要合法的 XML 属性值")
+        if restriction := _write_restriction(element, field):
+            raise ValueError(restriction)
         if field == "rect":
-            if element.tag not in {"Item", "Structure", "Gap", "Hull"}:
-                raise ValueError("只有带矩形边界的实体支持 rect")
             rect = _rect(value)
             if element.tag in {"Gap", "Hull"} and not _get(element, "rect"):
                 for axis, size in zip(("x", "y", "width", "height"), rect):
@@ -1175,8 +1220,6 @@ def _attrs(element, values, *, meta=False, definition=None):
             value = _csv(rect)
         elif field in ("x", "y") and element.tag == "WayPoint":
             value = str(_integer(value, key))
-        elif field in ("x", "y", "width", "height") and element.tag in {"Item", "Structure", "Hull", "Gap"}:
-            raise ValueError("请用 rect 修改实体的位置和尺寸，或使用 move 平移")
         elif element.tag == "Gap" and field == "horizontal":
             value = value.lower()
             if value not in ("true", "false"):
@@ -1184,8 +1227,6 @@ def _attrs(element, values, *, meta=False, definition=None):
         elif element.tag == "WayPoint" and field == "spawn":
             if any(part.strip() not in _SPAWNS for part in value.split(",")):
                 raise ValueError(f"无效的出生点类型：{value}")
-        elif element.tag == "Item" and field == "condition" and _get(element, "conditionpercentage"):
-            raise ValueError("游戏优先读取 conditionpercentage，请用这个属性设置耐久度百分比")
         elif meta and field == "type" and value not in _TYPES:
             raise ValueError(f"无效的蓝图类型：{value}")
         elif meta and field == "class" and value not in ("Scout", "Attack", "Transport", "Undefined"):
@@ -1198,42 +1239,41 @@ def _attrs(element, values, *, meta=False, definition=None):
             n = _number(value, key)
             if field == "scale" and n <= 0:
                 raise ValueError("缩放比例应大于 0")
-            if field == "spritedepth" and not 0 <= n <= 1:
-                raise ValueError("贴图深度应在 0 至 1 之间")
-            if field == "conditionpercentage" and not 0 <= n <= 100:
-                raise ValueError("耐久度百分比应在 0 至 100 之间")
+            if field in _ATTRIBUTE_LIMITS:
+                low, high = _ATTRIBUTE_LIMITS[field]
+                if not low <= n <= high:
+                    label = "贴图深度" if field == "spritedepth" else "耐久度百分比"
+                    raise ValueError(f"{label}应在 {low} 至 {high} 之间")
             value = str(n)
-        elif element.tag.lower() == "wire" and field == "width":
+        elif kind == "wire" and field == "width":
             width = _number(value, "电线宽度")
-            if not 0.01 <= width <= 10:
-                raise ValueError("电线宽度应在 0.01 至 10 之间")
+            low, high = _COMPONENT_LIMITS[kind, field]
+            if not low <= width <= high:
+                raise ValueError(f"电线宽度应在 {low} 至 {high} 之间")
             value = str(width)
-        elif (
-            element.tag.lower() == "wire" and field in ("usespritedepth", "noautolock", "locked")
-            or element.tag.lower() == "circuitbox" and field == "locked"
-        ):
+        elif field in _BOOLEAN_FIELDS.get(kind, ()):
             value = value.strip().lower()
             if value not in ("true", "false"):
                 raise ValueError(f"{key} 应为 true 或 false")
-        elif element.tag.lower() == "pump" and field in {"maxflow", "flowpercentage"}:
+        elif kind == "pump" and field in {"maxflow", "flowpercentage"}:
             value = str(_number(value, key))
-        elif element.tag.lower() == "delaycomponent" and field == "delay":
+        elif kind == "delaycomponent" and field == "delay":
             delay = _number(value, "信号延迟")
-            if not 0 <= delay <= 60:
-                raise ValueError("信号延迟应在 0 至 60 秒之间")
+            low, high = _COMPONENT_LIMITS[kind, field]
+            if not low <= delay <= high:
+                raise ValueError(f"信号延迟应在 {low} 至 {high} 秒之间")
             value = str(delay)
-        elif element.tag.lower() == "turret" and field == "shotsperburst":
+        elif kind == "turret" and field == "shotsperburst":
             value = str(int(value))
-        elif _FIELD_NAMES.get(field) in _FIRING.get(element.tag.lower(), {}):
+        elif (kind, field) in _COMPONENT_LIMITS:
             seconds = _number(value, key)
-            if seconds < 0:
+            low, high = _COMPONENT_LIMITS[kind, field]
+            if seconds < low:
                 raise ValueError("等待时间不能为负数")
-            if field != "maxchargetime":
-                maximum = 60 if element.tag.lower() == "electricaldischarger" else 1000
-                if seconds > maximum:
-                    raise ValueError(f"间隔不能超过 {maximum} 秒")
+            if high is not None and seconds > high:
+                raise ValueError(f"间隔不能超过 {high} 秒")
             value = str(seconds)
-        elif element.tag.lower() == "turret" and field in {"rotationlimits", "barrelpos"}:
+        elif kind == "turret" and field in {"rotationlimits", "barrelpos"}:
             parts = value.split(",")
             if len(parts) != 2:
                 raise ValueError(f"{key} 需要两个逗号分隔的数值")
@@ -1241,9 +1281,9 @@ def _attrs(element, values, *, meta=False, definition=None):
             if field == "rotationlimits" and (a > b or round(b - a, 9) > 360):
                 raise ValueError("射界终点应在起点至起点加 360° 之间，跨越 0° 可用 315,405")
             value = _csv((a, b))
-        elif element.tag.lower() == "turret" and field == "baserotation":
+        elif kind == "turret" and field == "baserotation":
             value = str(_number(value, key))
-        elif element.tag.lower() in {"pump", "lightcomponent"} and field in {"ison", "isactive"}:
+        elif kind in _SWITCHES and field in {"ison", "isactive"}:
             value = value.lower()
             if value not in ("true", "false"):
                 raise ValueError(f"{key} 应为 true 或 false")

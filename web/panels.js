@@ -28,7 +28,8 @@ import {
   actionBtn,
   tipEvent,
 } from './ui.js'
-import { call } from './client.js'
+import { call, guard } from './client.js'
+import { changeDetails } from './change-details.js'
 import { Art, color, lightSettings, rotationOf, storedRect, variableAppearance } from './art.js'
 import { angleDelta, arcOperation, limitsAt } from './turret.js'
 import { degrees, previewSelection } from './transform.js'
@@ -237,6 +238,26 @@ export function initializePanels(editor) {
       if (d.scope !== undefined) await app.switchScope(+d.scope)
     })
   )
+  right.addEventListener('change', ({ target }) => {
+    if (target.id === 'history-source') {
+      historySource = target.value
+      filterHistory()
+    }
+  })
+  right.addEventListener('toggle', ({ target }) => {
+    if (!target.open || !target.dataset.revision || target.querySelector('.change-details')) return
+    app.run(async () => {
+      const { items: [entry] } = await call('history', {
+        ...guard(app.scene), details: true, entry: +target.dataset.revision,
+      })
+      if (!target.isConnected) return
+      target.lastElementChild.innerHTML = entry?.objects ? changeDetails(entry) : '记录已过期'
+    })
+  }, true)
+  right.addEventListener('click', (event) => {
+    const id = event.target.closest('[data-locate-change]')?.dataset.locateChange
+    if (id) app.select([+id], { focus: true, keepTab: true })
+  })
   const checkTarget = '.check-row,details[data-findings]>summary'
   right.addEventListener('pointerover', (ev) => {
     const check = ev.target.closest(checkTarget)
@@ -1166,6 +1187,10 @@ const operationLabels = {
   paste: '粘贴对象',
   skin: '更换贴图',
 }
+let historySource = ''
+function filterHistory() {
+  for (const row of $$('.log-entry')) row.hidden = !!historySource && row.dataset.source !== historySource
+}
 function historyEntry(entry) {
   const actions = entry.label.split(' · ')
   const title = actions
@@ -1181,8 +1206,12 @@ function historyEntry(entry) {
     .map(([label, count]) => `<span>${label} ${num(count)}</span>`)
     .join('')
   const source = entry.by === '界面' ? '手动编辑' : entry.by
-  return `<div class="log-entry"><code>R${entry.revision}</code><div><strong>${esc(title)}</strong>
-    ${source ? `<div class="changes"><small>${esc(source)}</small>${counts}</div>` : ''}</div></div>`
+  const caption = `<strong>${esc(title)}</strong><div class="changes"><small>${esc(source)}</small>${counts}
+    ${entry.batch ? `原修改 R${entry.batch}` : ''}${entry.approvedBy ? ' · 已由玩家应用' : ''}</div>`
+  const body = entry.created != null
+    ? `<details data-revision="${entry.revision}"><summary><div>${caption}</div></summary><div>读取中…</div></details>`
+    : `<div>${caption}</div>`
+  return `<div class="log-entry" data-source="${esc(entry.by)}"><code>R${entry.revision}</code>${body}</div>`
 }
 let foldState = {}
 const foldKey = (d) => d.dataset.findings || d.firstElementChild.textContent.split('  ·  ')[0]
@@ -1212,7 +1241,9 @@ export function renderRight(preserve = false) {
   if (app.right === 'history') {
     node.innerHTML =
       `<div class="pad row history-actions">${button('undo', 'undo-2', '撤销', '', 'outline')}${button('redo', 'redo-2', '重做', '', 'outline')}</div>` +
+      `<select id="history-source" aria-label="筛选修改来源">${pickOptions({ '': '全部来源', '界面': '手动编辑', MCP: 'MCP', CLI: 'CLI', '未知': '未知' }, historySource)}</select>` +
       (s.activity.map(historyEntry).join('') || empty('还没有修改记录', 'history'))
+    filterHistory()
   } else if (app.right === 'checks') {
     node.innerHTML =
       section('蓝图检查', s.issues.length + ' 项') +
