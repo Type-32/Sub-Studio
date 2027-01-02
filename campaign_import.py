@@ -1,18 +1,31 @@
+import os
 import secrets
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+import save_reader
 from blueprint import decode
 from campaign_output import CampaignOutput
 from installation import BASE, PORTABLE
 from scene import Scene
 
 TOOL = BASE / "desktop/ReadCampaign.ps1"
+READER_ENV = "SUBSTUDIO_CAMPAIGN_READER"
 
 
 def read_campaign(path: Path, game: Path):
+    """读取 .save 战役存档。默认用纯 Python 解析；设为 powershell 可回退到内置脚本。"""
+    reader = os.environ.get(READER_ENV, "python").strip().casefold()
+    if reader in ("", "python"):
+        return save_reader.read_save(path)
+    if reader == "powershell":
+        return _read_with_powershell(path, game)
+    raise ValueError(f"未知的战役存档读取器「{reader}」，{READER_ENV} 只能设为 python 或 powershell。")
+
+
+def _read_with_powershell(path: Path, game: Path):
     bundled = BASE / "runtime/powershell/pwsh.exe"
     if PORTABLE and not bundled.is_file():
         raise ValueError("缺少内置 PowerShell，请完整解压 SubStudio。")

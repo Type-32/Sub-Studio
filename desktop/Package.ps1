@@ -31,7 +31,7 @@ try {
         'device_ranges', 'edits', 'mod_loader', 'prefab_names', 'renderer', 'scene', 'selection_transform',
         'server', 'skinpack', 'studio', 'survey', 'textures', 'crew_paths', 'hull_checks', 'blueprint_checks',
         'fabrication', 'game_ui', 'auto_layout', 'auto_hulls', 'auto_waypoints', 'arrangement', 'circuit_layout', 'preferences',
-        'harbor', 'ship_settings', 'circuit_box', 'modules', 'assemblies'
+        'harbor', 'ship_settings', 'circuit_box', 'modules', 'assemblies', 'save_reader'
     foreach ($module in $modules) { Copy-Item -LiteralPath "$root\$module.py" -Destination $app }
     Get-ChildItem -LiteralPath "$root\web" -File | Where-Object Extension -In '.html','.css','.js','.svg','.webp' |
         Copy-Item -Destination "$app\web"
