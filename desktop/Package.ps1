@@ -9,7 +9,7 @@ if ([IO.Path]::GetExtension($zip) -ne '.zip' -or (Test-Path -LiteralPath $zip)) 
 }
 
 function Copy-RuntimeTree([string]$Source, [string]$Target, [string[]]$Skip) {
-    robocopy $Source $Target /E /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /XF *.pyc *.pyo *.log *.pdb .lock /XD __pycache__ @Skip | Out-Null
+    robocopy $Source $Target /E /R:1 /W:1 /XJ /NFL /NDL /NJH /NJS /NP /XF *.pyc *.pyo *.log *.pdb *.ps1 .lock /XD __pycache__ @Skip | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "复制运行环境失败，错误码 $LASTEXITCODE" }
 }
 
@@ -19,20 +19,19 @@ try {
     $app = Join-Path $release 'app'
     $runtime = Join-Path $app 'runtime'
     $licenses = Join-Path $app 'licenses'
-    $null = New-Item -ItemType Directory -Path "$app\desktop", "$app\web\vendor", $licenses
+    $null = New-Item -ItemType Directory -Path "$app\web\vendor", $licenses
     dotnet publish "$PSScriptRoot\SubStudio.csproj" -c Release -r win-x64 --self-contained true `
         -p:EnableCompressionInSingleFile=true --artifacts-path "$temp\build" -o $release
     if ($LASTEXITCODE) { throw 'SubStudio 桌面版编译失败。' }
 
     Copy-Item -LiteralPath "$root\Agent.cmd" -Destination $release
-    Copy-Item -LiteralPath "$PSScriptRoot\ReadCampaign.ps1" -Destination "$app\desktop"
     Copy-Item -LiteralPath "$root\Lucide-LICENSE.txt", "$root\PerlinNoise-NOTICE.txt" -Destination $licenses
     $modules = 'agent', 'installation', 'blueprint', 'campaign_import', 'campaign_output', 'catalog', 'changes',
         'device_ranges', 'edits', 'mod_loader', 'prefab_names', 'renderer', 'scene', 'selection_transform',
         'server', 'skinpack', 'studio', 'survey', 'textures', 'crew_paths', 'hull_checks', 'blueprint_checks',
         'fabrication', 'game_ui', 'auto_layout', 'auto_hulls', 'auto_waypoints', 'arrangement', 'circuit_layout', 'preferences',
         'harbor', 'ship_settings', 'circuit_box', 'modules', 'assemblies', 'save_reader',
-        'collaboration', 'agent_activity', 'operation_help', 'property_info', 'proposals'
+        'collaboration', 'operation_help', 'property_info', 'proposals'
     foreach ($module in $modules) { Copy-Item -LiteralPath "$root\$module.py" -Destination $app }
     Get-ChildItem -LiteralPath "$root\web" -File | Where-Object Extension -In '.html','.css','.js','.svg','.webp' |
         Copy-Item -Destination "$app\web"
@@ -79,19 +78,6 @@ try {
         if ($LASTEXITCODE) { throw '安装 Chromium 失败。' }
     }
     Copy-RuntimeTree $cache (Join-Path "$runtime\browsers" (Split-Path $cache -Leaf)) @()
-
-    $archive = "$temp\PowerShell.zip"
-    $uri = 'https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/PowerShell-7.6.11-win-x64.zip'
-    Invoke-WebRequest -Uri $uri -OutFile $archive
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '6BE9B24D7675E053209E4C7A388F01524D95C8EB083523B45EE40523D91A463A') {
-        throw 'PowerShell 压缩包校验失败。'
-    }
-    [IO.Compression.ZipFile]::ExtractToDirectory($archive, "$runtime\powershell")
-    Get-ChildItem -LiteralPath "$runtime\powershell" -Filter '*.pdb' -Recurse -File | Remove-Item
-    $signature = Get-AuthenticodeSignature -LiteralPath "$runtime\powershell\pwsh.exe"
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName',$false) -ne 'Microsoft Corporation') {
-        throw 'PowerShell 发布者验证失败。'
-    }
 
     Push-Location -LiteralPath $app
     try {

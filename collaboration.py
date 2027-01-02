@@ -1,5 +1,3 @@
-"""Transient editor context. Call under Studio.lock, never serialize into a blueprint."""
-
 import math
 import secrets
 from time import monotonic
@@ -15,7 +13,6 @@ class Collaboration:
         self.notes = None
 
     def _expire(self):
-        # Hidden editors poll every 2.4s. Allow several missed polls before retiring a window.
         now = monotonic()
         for key, view in list(self.windows.items()):
             if now - view['seen'] > 12:

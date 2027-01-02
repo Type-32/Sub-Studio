@@ -144,17 +144,17 @@
   border-image: var(--bt-guiframe) var(--bt-guiframe-slice) fill/11px 10px stretch;
   box-shadow: 0 3px 6px #0004;
 }
-.game-hud #stage .float button {
+.game-hud #stage :is(#zoom, #view-menu) button {
   color: #d5dab8;
   font-family: var(--sans);
   background: none;
   border: 0;
   font-weight: 400;
 }
-.game-hud #stage .float button + button {
+.game-hud #stage :is(#zoom, #view-menu) button + button {
   background: var(--bt-verticalline) left/1px 70% no-repeat;
 }
-.game-hud #stage .float button:hover:not(:disabled),
+.game-hud #stage :is(#zoom, #view-menu) button:hover:not(:disabled),
 .game-hud #stage #view-menu button.active {
   color: #cae7cc;
   background-color: #274136;

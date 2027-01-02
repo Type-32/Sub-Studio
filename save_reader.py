@@ -1,146 +1,141 @@
-"""纯 Python 读取《潜渊症》.save 战役存档中的主艇与战役模式。
-
-存档是 gzip 流，解压后为一串二进制记录：int32 小端（名称的 UTF-16 码元数）、
-UTF-16LE 名称、int32 小端（内容字节数）、内容字节。这里不依赖游戏程序集或
-PowerShell，直接解析记录并复刻 desktop/ReadCampaign.ps1 的结果与错误文案。
-
-与脚本的一个已知差异：脚本把解析后的 XML 根元素直接传给 SubmarineInfo，
-IsFileCorrupted 在这条路径上恒为 false；这里按同样的语义只校验 XML 本身。
-"""
-
-from __future__ import annotations
-
 import gzip
-import io
+import ntpath
+import re
 import struct
 import zlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from typing import BinaryIO
 from xml.etree import ElementTree as ET
 
-from blueprint import decode
-
-_UNPACK = struct.Struct("<i").unpack
+from blueprint import LIMIT, decode
 
 _BAD_ARCHIVE = "无法解压这份存档，请选择完整的《潜渊症》战役存档。"
 _BAD_SESSION = "存档中的 gamesession.xml 缺失或无法读取。"
-_BAD_NAME = "存档中的主艇名称无效"
 _BAD_SHIP = "无法读取当前主艇「{}」，请检查存档中的潜艇文件。"
 
-# 防护上限：正常战役存档的条目名只有几十个码元、总解压大小多为数 MB。
-_MAX_ENTRIES = 10_000
-_MAX_NAME_UNITS = 1024
-_MAX_ENTRY = 512 * 1024 * 1024
-_MAX_TOTAL = 1024 * 1024 * 1024
 
-# .NET 在 Windows 上 Path.GetInvalidFileNameChars() 的字符集。
-_INVALID_FILENAME = frozenset('"<>|:*?\\/' + "".join(chr(code) for code in range(32)))
-
-
-def _local(tag) -> str:
-    if not isinstance(tag, str):
-        return ""
-    return tag.rsplit("}", 1)[-1]
+def valid_filename(name: str, extension: str = "") -> bool:
+    if not name.strip(" .") or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
+        return False
+    filename = name + extension
+    if hasattr(ntpath, "isreserved"):
+        return not ntpath.isreserved(filename)
+    return not filename.endswith((" ", ".")) and not PureWindowsPath(filename).is_reserved()
 
 
-def _entries(data: bytes) -> dict[str, bytes]:
-    if not data:
-        raise ValueError(_BAD_ARCHIVE)
-    entries: dict[str, bytes] = {}
-    total = 0
-    try:
-        with gzip.GzipFile(fileobj=io.BytesIO(data)) as archive:
-            while True:
-                header = archive.read(4)
-                if not header:
-                    break
-                if len(header) != 4:
-                    raise ValueError(_BAD_ARCHIVE)
-                (units,) = _UNPACK(header)
-                if units <= 0 or units > _MAX_NAME_UNITS:
-                    raise ValueError(_BAD_ARCHIVE)
-                raw_name = archive.read(units * 2)
-                if len(raw_name) != units * 2:
-                    raise ValueError(_BAD_ARCHIVE)
-                try:
-                    name = raw_name.decode("utf-16-le")
-                except UnicodeDecodeError:
-                    raise ValueError(_BAD_ARCHIVE) from None
-                size_bytes = archive.read(4)
-                if len(size_bytes) != 4:
-                    raise ValueError(_BAD_ARCHIVE)
-                (size,) = _UNPACK(size_bytes)
-                if size < 0 or size > _MAX_ENTRY or total + size > _MAX_TOTAL or len(entries) >= _MAX_ENTRIES:
-                    raise ValueError(_BAD_ARCHIVE)
-                content = archive.read(size)
-                if len(content) != size:
-                    raise ValueError(_BAD_ARCHIVE)
-                total += size
-                if any(ch in _INVALID_FILENAME for ch in name) or name in (".", ".."):
-                    raise ValueError(f"存档包含不安全的条目名称「{name}」，已拒绝读取。")
-                if name in entries:
-                    raise ValueError(f"存档中存在重复条目「{name}」，无法读取。")
-                entries[name] = content
-    except ValueError:
-        raise
-    except (OSError, EOFError, zlib.error) as error:
-        raise ValueError(_BAD_ARCHIVE) from error
-    return entries
-
-
-def _mode(session: ET.Element) -> str:
-    flag = session.get("ismultiplayer")
-    if flag is not None:
-        lowered = flag.casefold()
-        if lowered == "true":
-            return "multiplayer"
-        if lowered == "false":
-            return "singleplayer"
-    for child in session:
-        tag = _local(child.tag).casefold()
-        if tag == "multiplayercampaign":
-            return "multiplayer"
-        if tag in ("singleplayercampaign", "gamemode"):
-            return "singleplayer"
-    return "unknown"
-
-
-def parse_save(data: bytes) -> tuple[str, bytes]:
-    """从 .save 的字节解析出 (战役模式, 主艇 .sub 的原始字节)。"""
-    entries = _entries(data)
-
-    raw_session = entries.get("gamesession.xml")
-    if raw_session is None:
-        raise ValueError(_BAD_SESSION)
-    try:
-        session = ET.fromstring(raw_session)
-    except ET.ParseError:
-        raise ValueError(_BAD_SESSION) from None
-    if _local(session.tag) != "Gamesession":
-        raise ValueError(_BAD_SESSION)
-
-    name = session.get("submarine")
-    if not name or any(ch in _INVALID_FILENAME for ch in name) or name in (".", ".."):
-        raise ValueError(_BAD_NAME)
-    ship = entries.get(f"{name}.sub")
-    if ship is None:
-        raise ValueError(f"存档中找不到当前主艇「{name}」。")
-
-    try:
-        root = decode(ship)
-    except ValueError:
-        raise ValueError(_BAD_SHIP.format(name)) from None
-    if _local(root.tag) != "Submarine" or root.get("name") != name:
-        raise ValueError(_BAD_SHIP.format(name))
-    # 脚本用 PowerShell 的 -ne 比较枚举，不区分大小写；缺失时游戏的默认值为 Player。
+def decode_player(ship: bytes) -> ET.Element:
+    root = decode(ship)
     if root.get("type", "Player").casefold() != "player":
-        raise ValueError(_BAD_SHIP.format(name))
-    return _mode(session), ship
+        raise ValueError("战役主艇必须是玩家潜艇。")
+    if "type" in root.attrib:
+        root.set("type", "Player")
+    return root
 
 
-def read_save(path: Path) -> tuple[str, bytes]:
-    """读取 .save 文件并返回 (战役模式, 主艇 .sub 的原始字节)。"""
+class _Session:
+    def __init__(self):
+        self.depth = 0
+        self.mode = "unknown"
+        self.name = ""
+
+    def doctype(self, name, pubid, system):
+        raise ValueError(_BAD_SESSION)
+
+    def start(self, tag, attrs):
+        if self.depth == 0:
+            if tag.rsplit("}", 1)[-1].lower() != "gamesession":
+                raise ValueError(_BAD_SESSION)
+            self.name = attrs.get("submarine", "")
+            flag = attrs.get("ismultiplayer", "").lower()
+            self.mode = {"true": "multiplayer", "false": "singleplayer"}.get(flag, "unknown")
+        elif self.depth == 1 and self.mode == "unknown":
+            tag = tag.rsplit("}", 1)[-1].lower()
+            if tag == "multiplayercampaign":
+                self.mode = "multiplayer"
+            elif tag in ("singleplayercampaign", "gamemode"):
+                self.mode = "singleplayer"
+        self.depth += 1
+
+    def end(self, tag):
+        self.depth -= 1
+
+
+def _read(archive, size):
+    data = archive.read(size)
+    if len(data) != size:
+        raise ValueError(_BAD_ARCHIVE)
+    return data
+
+
+def _session(archive, size):
+    session = _Session()
+    parser = ET.XMLParser(target=session)
     try:
-        data = Path(path).read_bytes()
+        while size:
+            chunk = _read(archive, min(size, 65536))
+            parser.feed(chunk)
+            size -= len(chunk)
+        parser.close()
+    except (ET.ParseError, LookupError, UnicodeError):
+        raise ValueError(_BAD_SESSION) from None
+    if not valid_filename(session.name, ".sub"):
+        raise ValueError("存档中的主艇名称无效")
+    return session
+
+
+def _main_ship(archive):
+    entries = {}
+    session = None
+    ship = None
+    while header := archive.read(4):
+        if len(header) != 4 or len(entries) >= 10000:
+            raise ValueError(_BAD_ARCHIVE)
+        (units,) = struct.unpack("<i", header)
+        if not 1 <= units <= 255:
+            raise ValueError(_BAD_ARCHIVE)
+        name = _read(archive, units * 2).decode("utf-16-le").replace("\\", "/")
+        (size,) = struct.unpack("<i", _read(archive, 4))
+        start = archive.tell()
+        if size < 0 or start + size > LIMIT:
+            raise ValueError(_BAD_ARCHIVE)
+        if not all(valid_filename(part) for part in name.split("/")):
+            raise ValueError(f"存档包含不安全的条目名称「{name}」。")
+        key = name.lower()
+        if key in entries:
+            raise ValueError(f"存档中存在重复条目「{name}」。")
+        entries[key] = (start, size)
+        if key == "gamesession.xml":
+            session = _session(archive, size)
+        elif session and key == session.name.lower() + ".sub":
+            ship = _read(archive, size)
+        elif archive.seek(start + size) != start + size:
+            raise ValueError(_BAD_ARCHIVE)
+    if not entries:
+        raise ValueError(_BAD_ARCHIVE)
+    if session is None:
+        raise ValueError(_BAD_SESSION)
+    name = session.name
+    if ship is None:
+        entry = entries.get(name.lower() + ".sub")
+        if entry is None:
+            raise ValueError(f"存档中找不到当前主艇「{name}」。")
+        start, size = entry
+        archive.seek(start)
+        ship = _read(archive, size)
+    try:
+        root = decode_player(ship)
+    except (ValueError, LookupError):
+        raise ValueError(_BAD_SHIP.format(name)) from None
+    if root.get("name") != name:
+        raise ValueError(_BAD_SHIP.format(name))
+    return session.mode, ship
+
+
+def read_save(source: Path | BinaryIO) -> tuple[str, bytes]:
+    try:
+        with gzip.open(source, "rb") as archive:
+            return _main_ship(archive)
+    except (gzip.BadGzipFile, EOFError, zlib.error, UnicodeError) as error:
+        raise ValueError(_BAD_ARCHIVE) from error
     except OSError as error:
         raise ValueError(f"无法读取战役存档 · {error}") from error
-    return parse_save(data)

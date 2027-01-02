@@ -1,8 +1,8 @@
 import { $, esc } from './ui.js'
 import { call, guard } from './client.js'
 import { center, clamp } from './math.js'
+import { pinLabel, pinOf, wireAnchor } from './wiring.js'
 
-// Only mounted by the human editor. Snapshot and export renderers never see this overlay.
 export function installAnnotations(app) {
   const view = app.view
   const layer = $('#agent-notes')
@@ -42,16 +42,20 @@ export function installAnnotations(app) {
     if (target.point) return view.screen(...target.point)
     const entity = view.byId[target.id]
     if (!entity || !view.visible(entity) || view.isLocked(entity)) return null
-    return view.screen(...center(entity.rect))
+    return view.screen(...(target.pin ? wireAnchor(entity, target.pin) : center(entity.rect)))
   }
   return () => {
     if (!current) return
     if (current.revision !== app.scene.revision) return reset()
-    const hide = !!(app.draft || view.mode === 'clean' || app.layout || view.marquee || view.preview || view.transformDrag)
-    layer.hidden = clear.hidden = hide
-    if (hide) return
+    if (app.draft || view.mode === 'clean' || app.layout || view.marquee || view.preview || view.transformDrag) {
+      layer.hidden = clear.hidden = true
+      return
+    }
     const frame = [view.cx, view.cy, view.zoom, view.w, view.h, ...view.hidden, '|', ...view.locked].join('/')
-    if (current.frame === frame) return
+    if (current.frame === frame) {
+      layer.hidden = clear.hidden = !layer.childElementCount
+      return
+    }
     current.frame = frame
     const placed = []
     let paths = ''
@@ -62,7 +66,8 @@ export function installAnnotations(app) {
       if (!pos || (item.to && !end)) continue
       const [x, y] = pos
       if (x < 0 || y < 0 || x > view.w || y > view.h) continue
-      const title = (item.to ? '建议 · ' : '') + item.label + (item.pin ? ` · ${item.pin}` : '')
+      const pin = item.pin && pinOf(view, item)
+      const title = pin ? item.label + ' · ' + pinLabel(pin) : item.label
       const width = Math.min(220, view.w - 12, 28 + 12 * title.length)
       const left = clamp(x + 14, 6, view.w - width - 6)
       let top = clamp(y - 38, 6, view.h - 32)
@@ -75,6 +80,7 @@ export function installAnnotations(app) {
       paths += `<path d="M${x} ${y}L${left + 6} ${top + 12}"/><circle cx="${x}" cy="${y}" r="5"/>`
       labels += `<span class="truncate ${item.severity}" style="top:${top}px;left:${left}px;max-width:${width}px">${esc(title)}</span>`
     }
-    layer.innerHTML = `<svg width="100%" height="100%" aria-hidden="true">${paths}</svg>` + labels
+    layer.hidden = clear.hidden = !labels
+    layer.innerHTML = labels ? `<svg width="100%" height="100%" aria-hidden="true">${paths}</svg>` + labels : ''
   }
 }

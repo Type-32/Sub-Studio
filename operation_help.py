@@ -1,5 +1,3 @@
-"""Search edit operations without sending the full agent schema to the client."""
-
 import re
 from typing import NamedTuple
 
@@ -16,7 +14,6 @@ class _Help(NamedTuple):
     related: list[str]
 
 
-# A nested list in required means at least one of these fields.
 _SELECTION = ["id", "ids"]
 _PATH = "nodes 为完整的非空 [x,y] 列表，via 为中间折点列表或 {x:数值}/{y:数值}，两者互斥。"
 _ALIAS = "as 为本批唯一的非空、非纯数字别名。"
@@ -175,11 +172,12 @@ _OPS = {
         ["paste", "mirror"],
     ),
     "paste": _Help(
-        "从剪贴板或组合库粘贴对象",
-        "clipboard module insert copy 粘贴 剪贴板 组合 模块 跨图",
-        [], ["clipboard", "module", "token", "x", "y", "as"], {},
-        "默认用当前剪贴板；示例用 copy_selection 返回的 clipboard.token 替换占位值。或传 module 名和可选 token。"
-        "同一批不能混用剪贴板与组合或多个组合。x、y 同传指定目标中心，否则保留原坐标。仅单个主对象可设 as。",
+        "粘贴剪贴板内容或插入物品组合",
+        "clipboard module assembly itemassembly xml insert copy 粘贴 剪贴板 组合 模块 跨图",
+        [], ["clipboard", "module", "assemblyKey", "assemblyPath", "token", "x", "y", "as"], {},
+        "默认粘贴剪贴板内容，clipboard 填 copy_selection 返回的 clipboard.token。"
+        "组合库用 module 名，游戏组合用 assemblyKey，本机 XML 用 assemblyPath，文件含多个组合时加 assemblyKey。"
+        "token 校验组合版本。同一批只用一个来源。x、y 同传指定目标中心，否则保留原坐标。仅单个主对象可设 as。",
         ["duplicate", "mirror"],
     ),
     "skin": _Help(
@@ -236,9 +234,7 @@ def lookup(schema, query="", operation=None):
         canonical = "_".join(query.split())
         scores = {}
         for name, info in _OPS.items():
-            # Match whole English words and prefer specific Chinese phrases (重新接线 over 接线).
             score = int(name == canonical or name in words)
-            # Overlapping terms (接电 and 电线) should not count the same character twice.
             covered = set()
             for term in info.terms.split():
                 if term.isascii():

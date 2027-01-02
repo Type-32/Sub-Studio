@@ -114,7 +114,7 @@ internal sealed class EditorService(Uri address) : IDisposable
             await Task.Delay(200);
             if (await IsRunningAsync()) return;
             if (process.HasExited)
-                throw new InvalidOperationException($"蓝图编辑服务退出（退出码 {process.ExitCode}）。请在 {Home} 目录打开 PowerShell，运行以下命令查看原因。\n\n& \"{python}\" -B -X utf8 server.py --idle 600");
+                throw new InvalidOperationException($"蓝图编辑服务退出（退出码 {process.ExitCode}）。请在 {Home} 目录打开命令提示符，运行以下命令查看原因。\n\n\"{python}\" -B -X utf8 server.py --idle 600");
         }
         throw new TimeoutException($"在 30 秒内未能连接 {address}。请检查本地服务和端口。");
     }

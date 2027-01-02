@@ -109,12 +109,12 @@ class UpdatePackageTests(unittest.TestCase):
             "SubStudio.exe": self.new,
             "Agent.cmd": b"new agent",
             "app/runtime/python.exe": self.new,
-            "app/runtime/powershell/pwsh.exe": b"shell",
             "app/runtime/browsers/chromium_headless_shell-1/bin/chrome-headless-shell.exe": b"browser",
-            "app/desktop/ReadCampaign.ps1": b"campaign",
             "app/web/index.html": b"html",
             "app/web/studio.js": b"studio",
-            **{f"app/{name}.py": b"new" for name in ("agent", "server", "installation", "studio", "renderer")},
+            **{f"app/{name}.py": b"new" for name in (
+                "agent", "server", "installation", "studio", "renderer", "campaign_import", "save_reader"
+            )},
         }
         manifest = "\n".join(key[4:] for key in self.files if key.startswith("app/"))
         self.files["app/.package-files"] = manifest.encode()

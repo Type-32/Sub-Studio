@@ -201,6 +201,7 @@ export function initializePanels(editor) {
     })
   )
   right.addEventListener('change', (ev) => {
+    if (ev.target.id === 'history-source') return filterHistory(ev.target.value)
     if (!ev.target.dataset.rotation) app.run(() => propertyChange(ev.target))
     else if (!ev.isTrusted) app.run(() => rotateInput(ev.target, true))
   })
@@ -212,6 +213,7 @@ export function initializePanels(editor) {
       const el = ev.target.closest('button')
       if (!el) return
       const d = el.dataset
+      if (d.locateChange) return app.select([+d.locateChange], { focus: true, keepTab: true })
       if (d.arcSpan !== undefined) {
         const e = selected()[0]
         const [lo, hi] = e.turret.limits
@@ -238,26 +240,18 @@ export function initializePanels(editor) {
       if (d.scope !== undefined) await app.switchScope(+d.scope)
     })
   )
-  right.addEventListener('change', ({ target }) => {
-    if (target.id === 'history-source') {
-      historySource = target.value
-      filterHistory()
-    }
-  })
-  right.addEventListener('toggle', ({ target }) => {
-    if (!target.open || !target.dataset.revision || target.querySelector('.change-details')) return
-    app.run(async () => {
-      const { items: [entry] } = await call('history', {
-        ...guard(app.scene), details: true, entry: +target.dataset.revision,
+  right.addEventListener(
+    'toggle',
+    ({ target }) => {
+      if (!target.open || !target.dataset.revision || target.querySelector('.change-details')) return
+      app.run(async () => {
+        const { items } = await call('history', { ...guard(app.scene), details: true, entry: +target.dataset.revision })
+        if (!target.isConnected) return
+        target.lastElementChild.innerHTML = items[0]?.objects ? changeDetails(items[0]) : '记录已过期'
       })
-      if (!target.isConnected) return
-      target.lastElementChild.innerHTML = entry?.objects ? changeDetails(entry) : '记录已过期'
-    })
-  }, true)
-  right.addEventListener('click', (event) => {
-    const id = event.target.closest('[data-locate-change]')?.dataset.locateChange
-    if (id) app.select([+id], { focus: true, keepTab: true })
-  })
+    },
+    true
+  )
   const checkTarget = '.check-row,details[data-findings]>summary'
   right.addEventListener('pointerover', (ev) => {
     const check = ev.target.closest(checkTarget)
@@ -1187,9 +1181,11 @@ const operationLabels = {
   paste: '粘贴对象',
   skin: '更换贴图',
 }
-let historySource = ''
-function filterHistory() {
-  for (const row of $$('.log-entry')) row.hidden = !!historySource && row.dataset.source !== historySource
+function filterHistory(source) {
+  for (const row of $$('.log-entry')) row.hidden = !!source && row.dataset.source !== source
+}
+function historySource(by) {
+  return by === '界面' ? '手动编辑' : by
 }
 function historyEntry(entry) {
   const actions = entry.label.split(' · ')
@@ -1205,9 +1201,8 @@ function historyEntry(entry) {
     .filter(([, count]) => count > 0)
     .map(([label, count]) => `<span>${label} ${num(count)}</span>`)
     .join('')
-  const source = entry.by === '界面' ? '手动编辑' : entry.by
-  const caption = `<strong>${esc(title)}</strong><div class="changes"><small>${esc(source)}</small>${counts}
-    ${entry.batch ? `原修改 R${entry.batch}` : ''}${entry.approvedBy ? ' · 已由玩家应用' : ''}</div>`
+  const caption = `<strong>${esc(title)}</strong><div class="changes"><small>${esc(historySource(entry.by))}</small>${counts}
+    ${entry.batch ? `原修改 R${entry.batch}` : ''}${entry.approvedBy ? '<span>已审阅</span>' : ''}</div>`
   const body = entry.created != null
     ? `<details data-revision="${entry.revision}"><summary><div>${caption}</div></summary><div>读取中…</div></details>`
     : `<div>${caption}</div>`
@@ -1239,11 +1234,15 @@ export function renderRight(preserve = false) {
   const checks = $('[data-right=checks]')
   checks.innerHTML = '检查' + (s.issues.length ? ' <small>' + s.issues.length + '</small>' : '')
   if (app.right === 'history') {
+    const sources = new Set(s.activity.map((row) => row.by))
+    const source = $('#history-source')?.value
+    const options = { '': '全部来源' }
+    for (const by of sources) options[by] = historySource(by)
     node.innerHTML =
       `<div class="pad row history-actions">${button('undo', 'undo-2', '撤销', '', 'outline')}${button('redo', 'redo-2', '重做', '', 'outline')}</div>` +
-      `<select id="history-source" aria-label="筛选修改来源">${pickOptions({ '': '全部来源', '界面': '手动编辑', MCP: 'MCP', CLI: 'CLI', '未知': '未知' }, historySource)}</select>` +
+      (sources.size > 1 ? `<select id="history-source" aria-label="筛选修改来源">${pickOptions(options, source)}</select>` : '') +
       (s.activity.map(historyEntry).join('') || empty('还没有修改记录', 'history'))
-    filterHistory()
+    if (source && sources.has(source)) filterHistory(source)
   } else if (app.right === 'checks') {
     node.innerHTML =
       section('蓝图检查', s.issues.length + ' 项') +

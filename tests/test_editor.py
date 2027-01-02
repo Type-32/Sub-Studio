@@ -2406,12 +2406,21 @@ class EditorTests(unittest.TestCase):
         self.call("annotate", items=[dict(id=274, pin="power_in", label="<水泵>", to=dict(id=328, pin="power"))])
         label = p.locator("#agent-notes span")
         self.assertIn("<水泵>", label.inner_text())
-        self.assertEqual(p.locator("#agent-notes path.suggestion").count(), 1)
+        path = p.locator("#agent-notes path.suggestion")
+        for end, device, pin in ((0, 274, "power_in"), (1, 328, "power")):
+            item = self.inspect(device)
+            anchor = item.get("wireAnchors", {}).get(pin, item["wireAnchor"])
+            point = path.evaluate("""(el, end) => {
+                const p = el.getPointAtLength(end * el.getTotalLength())
+                const bounds = el.ownerSVGElement.getBoundingClientRect()
+                return [p.x + bounds.left, p.y + bounds.top]
+            }""", end)
+            self.assertLess(math.dist(point, self.screen(anchor)), 1)
         self.assertEqual(self.call("snapshot", **options)["png"], png)
         x, y = self.screen([1159, -344])
         p.mouse.move(x, y)
         p.mouse.down()
-        p.mouse.move(x+64, y)
+        p.mouse.move(x + 64, y)
         p.keyboard.press("Escape")
         p.mouse.up()
         self.assertTrue(label.is_visible())
@@ -2428,16 +2437,25 @@ class EditorTests(unittest.TestCase):
 
     def test_shared_review_hides_rejects_and_commits_exactly_once(self):
         p = self.page
-        p.wait_for_function("async () => (await SubStudio.call('selection')).state === 'empty'")
+        p.locator("#theme-toggle").click()
+        self.board.focus()
+        p.keyboard.press("Tab")
+        self.call("focus", ids=[274], mode="design")
+        p.wait_for_function("async () => (await SubStudio.call('selection')).state === 'ready'")
+        token = self.call("selection")["selectionToken"]
         op = dict(op="set", id=274, component="Pump", attrs={"MaxFlow": 720})
         before = self.state()["revision"]
         button = p.locator("#agent-proposal")
         panel = p.locator("#agent-review")
         for action in ("reject", "apply"):
-            review = self.call("propose", by="MCP", operations=[op], label="调整水泵")
+            review = self.call("propose", by="MCP", operations=[op], label="调整水泵", selectionToken=token)
+            self.assertFalse(p.locator("footer").is_visible())
             button.click()
             panel.locator("summary").click()
             self.assertIn("600 → 720", panel.inner_text())
+            self.assertIn("最大流量", panel.inner_text())
+            panel.locator("[data-locate-change]").click()
+            self.assertEqual(self.call("selection")["selectionToken"], token)
             p.keyboard.press("Escape")
             panel.wait_for(state="hidden")
             self.assertEqual(self.call("proposal_status", id=review["id"])["state"], "pending")
@@ -2445,8 +2463,9 @@ class EditorTests(unittest.TestCase):
             button.click()
             panel.locator(f"[data-decision={action}]").click()
             panel.wait_for(state="hidden")
-            self.assertEqual(self.call("proposal_status", id=review["id"])["state"],
-                             "applied" if action == "apply" else "rejected")
+            self.assertEqual(
+                self.call("proposal_status", id=review["id"])["state"], "applied" if action == "apply" else "rejected"
+            )
         self.wait_state(revision=before + 1)
         rows = self.call("history", details=True)["items"]
         self.assertEqual([(r["by"], r["approvedBy"]) for r in rows], [("MCP", "界面")])
@@ -2457,35 +2476,26 @@ class EditorTests(unittest.TestCase):
 
     def test_expand_agent_change_and_locate(self):
         p = self.page
-        self.call("edit", by="MCP", operations=[dict(op="set", id=274, component="Pump",
-                  attrs={"MaxFlow": 720})], dryRun=False)
+        op = dict(op="set", id=274, component="Pump", attrs={"MaxFlow": 720})
+        self.call("edit", by="MCP", operations=[op], dryRun=False)
         p.locator('[data-right="history"]').click()
+        self.assertFalse(p.locator("#history-source").is_visible())
+        self.call("edit", operations=[dict(op="move", id=240, dx=1, dy=0)], dryRun=False)
         p.locator("#history-source").select_option("界面")
-        self.assertFalse(p.locator(".log-entry").is_visible())
+        self.assertEqual(p.locator(".log-entry:visible").count(), 1)
+        self.assertIn("手动编辑", p.locator(".log-entry:visible").inner_text())
         p.locator("#history-source").select_option("MCP")
-        p.locator(".log-entry summary").click()
+        p.locator(".log-entry:visible summary").click()
         self.assertIn("600 → 720", p.locator(".change-details").inner_text())
         p.locator("[data-locate-change]").click()
         self.assertEqual(self.state()["selected"], [274])
         self.assertTrue(p.locator(".change-details").is_visible())
 
-    def test_bridge_reads_do_not_change_the_document(self):
-        import asyncio
-        from agent import Client
-
-        p = self.page
-        p.set_viewport_size({"width": 850, "height": 600})
-        before = self.state()
-        client = Client(port=self.editor.port)
-        self.editor.studio.pool.submit(asyncio.run, client.call(dict(action="inspect", ids=[274]))).result()
-        p.locator("#agent-status").click()
-        panel = p.locator("#agent-activity")
-        self.assertIn("CLI · 读取属性 1 · 完成", panel.inner_text())
-        p.keyboard.press("Escape")
-        panel.wait_for(state="hidden")
-        self.assertEqual(self.state()["revision"], before["revision"])
-        self.assertEqual(self.state()["dirty"], before["dirty"])
-        self.assertEqual(self.call("overview")["activity"], [])
+        self.call("new", name="另一艘艇", kind="Player", discard=True)
+        self.add_entities(dict(op="add", identifier="junctionbox", x=20, y=880))
+        p.locator('[data-right="history"]').click()
+        self.assertTrue(p.locator(".log-entry").is_visible())
+        self.assertFalse(p.locator("#history-source").is_visible())
 
     def test_share_selection_without_retargeting(self):
         p = self.page
@@ -2518,7 +2528,10 @@ class EditorTests(unittest.TestCase):
         other = self.window()
         choose(other, 274)
         self.assertEqual(self.call("selection")["selectionToken"], pinned["selectionToken"])
+        self.board.focus()
+        p.keyboard.press("Tab")
         p.locator("#agent-pin").click()
+        p.keyboard.press("Tab")
         reported("ambiguous", [])
         other.close()
         reported("ready", [240])

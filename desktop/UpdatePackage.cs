@@ -19,7 +19,7 @@ internal static class UpdatePackage
     static readonly string Home = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
     static readonly string[] Required = [Exe, "Agent.cmd", "app/server.py", "app/agent.py", "app/installation.py",
         "app/studio.py", "app/renderer.py", "app/web/index.html", "app/web/studio.js", "app/runtime/python.exe",
-        "app/runtime/powershell/pwsh.exe", "app/desktop/ReadCampaign.ps1"];
+        "app/campaign_import.py", "app/save_reader.py"];
     static readonly char[] Invalid = Path.GetInvalidFileNameChars();
     static readonly Regex Reserved = new(@"^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\.|$)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);

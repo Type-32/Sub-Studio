@@ -531,7 +531,6 @@ class ProjectTests(unittest.TestCase):
         review = self.call("propose", operations=[dict(op="move", ids=ids, dx=1, dy=0)])
         shown = self.call("proposal_review", window="a", id=review["id"])
         self.assertEqual(shown["details"]["omittedChanges"], 1)
-        # Simulate an effective default changing only the final (omitted) field on replay.
         self.editor.reviews.pending["request"]["operations"].append(dict(op="move", id=ids[-1], dx=1, dy=0))
         self.assertEqual(self.call("proposal_apply", window="a", id=review["id"])["state"], "stale")
         self.assertEqual(self.editor.revision, review["revision"])
@@ -547,9 +546,20 @@ class ProjectTests(unittest.TestCase):
         row = self.call("history", ids=ids[-1:], details=True)["items"][0]
         self.assertEqual((row["omittedChanges"], row["omittedObjects"]), (2, 2))
         self.call("scope", scope=0)
-        self.call("edit", operations=hulls[:1], dryRun=False)
+        linked = self.call("edit", operations=hulls[:1], dryRun=False)
         old = self.call("history", entry=row["revision"], details=True)["items"][0]
         self.assertFalse(any(obj["available"] for obj in old["objects"]))
+        self.assertEqual(linked["result"]["created"], ids[:1])
+        self.assertEqual([r["revision"] for r in self.call("history", ids=ids[:1])["items"]], [linked["revision"]])
+        self.call("scope", scope=-1)
+        self.assertEqual(self.call("undo")["scope"], 0)
+        self.assertFalse(self.editor.scene.entities)
+        self.assertEqual(self.call("redo")["scope"], -1)
+        self.assertEqual(len(self.editor.scene.entities), 82)
+        self.assertEqual([r["scope"] for r in self.call("history", ids=ids[:1])["items"]], [-1, -1])
+        self.call("scope", scope=0)
+        self.assertEqual(len(self.editor.scene.entities), 1)
+        self.assertEqual([r["scope"] for r in self.call("history", ids=ids[:1])["items"]], [0, 0, 0])
 
     def test_history_retention_reuse_and_author(self):
         hull = dict(op="add", kind="Hull", rect=[0, 0, 110, 120])
@@ -560,17 +570,31 @@ class ProjectTests(unittest.TestCase):
         rows = self.call("history", ids=[n], details=True)["items"]
         self.assertEqual([row["by"] for row in rows], ["CLI", "界面", "MCP"])
         self.assertEqual(rows[1]["batch"], change["revision"])
+        self.assertTrue(rows[-1]["objects"][0]["available"])
         self.call("edit", operations=[dict(op="remove", ids=[n])], dryRun=False)
         again = self.call("edit", operations=[hull], dryRun=False)
         self.assertEqual(again["result"]["created"], [n])
         first = self.call("history", source="MCP", details=True)["items"][0]
         self.assertFalse(first["objects"][0]["available"])
+        self.call("undo")
+        self.call("undo")
+        rows = self.call("history", ids=[n], details=True)["items"]
+        self.assertTrue(rows[-1]["objects"][0]["available"])
+        self.assertFalse(rows[2]["objects"][0]["available"])
+        self.call("redo")
+        self.call("redo")
         self.assertNotIn("objects", self.call("scene")["activity"][0])
         for _ in range(40):
             self.call("edit", operations=[dict(op="move", ids=[n], dx=1, dy=0)], dryRun=False)
         report = self.call("history", limit=1, details=True)
-        self.assertEqual((report["evicted"], report["omitted"]), (5, 39))
+        self.assertEqual((report["evicted"], report["omitted"]), (9, 39))
         self.assertTrue(report["items"][0]["objects"][0]["available"])
+        for _ in range(40):
+            self.call("undo")
+        undo = self.call("undo")
+        self.assertEqual(self.call("history", ids=[n])["items"][0]["revision"], undo["revision"])
+        redo = self.call("redo")
+        self.assertEqual(self.call("history", ids=[n])["items"][0]["revision"], redo["revision"])
         self.call("new", name="无记录", kind="Player", discard=True)
         self.assertEqual(self.call("history")["items"], [])
 

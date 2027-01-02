@@ -115,7 +115,6 @@ def _batch(items, limit=80):
 
 
 def impact_report(before, after, result, operations, root, updated, marks, scope):
-    """Report actual effects, not a simulation of in-game power or crew behavior."""
     targets = _targets(operations, result["aliases"])
     created = set(result["created"])
     direct = set(result.get("pasted", [])) | targets
@@ -160,7 +159,10 @@ def settings_details(before, after, purchase, updated):
 
 
 def actor(args):
-    return {"ui": "界面", "CLI": "CLI", "MCP": "MCP"}.get(args.get("by"), "未知")
+    source = args.get("by")
+    if source == "ui":
+        return "界面"
+    return source if source in ("CLI", "MCP") else "未知"
 
 
 class History:
@@ -180,23 +182,27 @@ class History:
         result = []
         ids = set(args.get("ids", []))
         replaced = set()
+        applied = {}
         for row in self.rows:
             revision = row["revision"]
             details, affected, added = self.records[revision]
+            if "batch" in row:
+                applied.setdefault(row["batch"], row["action"] == "redo")
+            active = row["scope"] == scope and applied.get(revision, True)
             if ((not args.get("source") or args["source"] == row["by"])
                     and revision >= args.get("sinceRevision", 0)
                     and revision == args.get("entry", revision)
-                    and (not ids or not affected.isdisjoint(ids))):
+                    and (not ids or (row["scope"] == scope and not affected.isdisjoint(ids)))):
                 item = row.copy()
                 if args.get("details") and details:
                     item.update(details)
                     item["objects"] = [
-                        dict(obj, available=row["scope"] == scope and obj["id"] not in replaced
+                        dict(obj, available=active and obj["id"] not in replaced
                              and obj["id"] in scene.entities and obj["action"] != "deleted")
                         for obj in details["objects"]
                     ]
                 result.append(item)
-            if row["scope"] == scope:
+            if active:
                 replaced.update(added)
         limit = max(1, min(int(args.get("limit", 40)), 40))
         return dict(items=result[:limit], omitted=max(0, len(result)-limit), evicted=self.evicted,

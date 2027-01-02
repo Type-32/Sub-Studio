@@ -1,11 +1,11 @@
 import os
-import re
 from datetime import date
 from functools import cached_property
 from itertools import count
 from pathlib import Path
 
-from blueprint import Library, atomic_save, decode, validate_name
+from blueprint import Library, atomic_save, validate_name
+from save_reader import decode_player, valid_filename
 
 
 def _desktop_directory() -> Path:
@@ -57,13 +57,10 @@ class CampaignOutput:
         if not isinstance(save_name, str) or not save_name.lower().endswith(".save"):
             raise ValueError("请选择 .save 战役存档。")
         save = save_name[:-5]
-        root = decode(ship)
+        root = decode_player(ship)
         boat = root.get("name", "")
-        if root.get("type", "Player") != "Player":
-            raise ValueError("战役主艇必须是玩家潜艇。")
-        for part in (save, boat):
-            if not part.strip(" .") or re.search(r'[<>:"/\\|?*\x00-\x1f]', part):
-                raise ValueError("存档名或主艇名称无效，请检查文件名。")
+        if not valid_filename(save, ".save") or not valid_filename(boat, ".sub"):
+            raise ValueError("存档名或主艇名称无效，请检查文件名。")
         today = date.today()
         stamp = f"{today:%y}.{today.month}.{today.day}"
         return root, dict(

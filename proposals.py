@@ -1,4 +1,3 @@
-"""One pending human review per live editor, with bounded idempotent receipts."""
 import hashlib
 import json
 import secrets
@@ -23,7 +22,6 @@ def _selection(studio, token):
 
 
 def _effect(root, scene, textures):
-    # The display report truncates after 80 fields; it must never authorize a commit.
     digest = hashlib.sha256(ET.tostring(root, encoding='utf-8'))
     for name, skin in sorted(textures.skins.items()):
         digest.update(name.encode())
@@ -81,12 +79,6 @@ class Reviews:
                        by=args.get('by'), impact=True)
         item = dict(id=secrets.token_hex(12), stamp=_stamp(studio), request=request, clipboard=None,
                     selectionToken=token, selected=selected, until=monotonic()+600)
-        for op in request['operations']:
-            if isinstance(op, dict) and op.get('op') == 'paste' and 'module' not in op:
-                if not studio.clipboard:
-                    raise ValueError('剪贴板中没有可粘贴的蓝图对象')
-                item['clipboard'] = studio.clipboard.info['token']
-                op.setdefault('clipboard', item['clipboard'])
 
         def capture(root, scene, textures):
             item['effect'] = _effect(root, scene, textures)
@@ -94,10 +86,13 @@ class Reviews:
         result, _, _ = studio._edit(request, False, review=capture)
         if result['noChange']:
             raise ValueError('提案没有修改蓝图')
-        if 'module' in result:
-            for op in request['operations']:
-                if op['op'] == 'paste':
-                    op['token'] = result['module']['token']
+        for op in request['operations']:
+            if op['op'] != 'paste':
+                continue
+            if 'module' in result:
+                op['token'] = result['module']['token']
+            else:
+                item['clipboard'] = studio.clipboard.info['token']
         self.pending = item
         return dict(id=item['id'], state='pending', impact=result['impact'], revision=studio.revision,
                     **{k: len(result[k]) for k in ('created', 'changed', 'deleted')})

@@ -937,8 +937,11 @@ summary:hover,
   margin: 6px var(--gutter);
   width: calc(100% - 2 * var(--gutter));
 }
+.log-entry details {
+  border: 0;
+}
 .log-entry summary {
-  padding: 7px 10px;
+  padding: 0 5px;
 }
 .change-details {
   font-size: 12px;
@@ -955,10 +958,10 @@ summary:hover,
   text-align: left;
   white-space: normal;
 }
-#history-source + .log-entry code {
+.log-entry:nth-child(1 of .log-entry:not([hidden])) code {
   color: var(--accent);
 }
-#history-source + .log-entry {
+.log-entry:nth-child(1 of .log-entry:not([hidden])) {
   box-shadow: inset 3px 0 var(--accent);
 }
 .log-entry strong {

@@ -12,7 +12,7 @@ import zlib
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic
 from xml.etree import ElementTree as ET
@@ -35,7 +35,6 @@ from blueprint import (
     parse_xml,
     prepare_export,
 )
-from agent_activity import AgentActivity
 from catalog import Catalog
 from changes import History, actor, change_details, describe_changes, impact_report, settings_details
 from collaboration import Collaboration
@@ -59,12 +58,14 @@ class Conflict(ValueError):
 class Entry:
     xml: ET.Element | bytes
     identity: str
-    scope: int
+    view_scope: int
     label: str
     rename: bool
     name_only: bool
     purchase: dict | None
     batch: int
+    edit_scope: int
+    affected: frozenset[int]
 
 
 @dataclass
@@ -114,7 +115,6 @@ class Studio:
         self.undo_list = deque(maxlen=60)
         self.redo_list = deque(maxlen=60)
         self.focus_serial = 0
-        self.agent_activity = AgentActivity()
         self.reviews = Reviews()
         self.clipboard: Selection | None = None
         self._open(None)
@@ -376,16 +376,22 @@ class Studio:
         return dict(module=result["module"], committed=result["committed"], result=result,
                     affected=[summary(scene.entities[n]) for n in result["pasted"][:100]])
 
-    def _capture(self, label, rename, name_only, *, compact=False):
+    def _snapshot(self, compact):
+        return zlib.compress(ET.tostring(self.root, encoding="utf-8"), 1) if compact else self.root
+
+    def _capture(self, label, rename, name_only, result=None):
+        affected = frozenset(result["created"] + result["changed"] + result["deleted"]) if result else frozenset()
         return Entry(
-            zlib.compress(ET.tostring(self.root, encoding="utf-8"), 1) if compact else self.root,
-            self.identity,
-            self.scope,
-            label,
-            rename,
-            name_only,
-            self.purchase,
-            self.revision + 1,
+            xml=self._snapshot(len(affected) >= 64),
+            identity=self.identity,
+            view_scope=self.scope,
+            label=label,
+            rename=rename,
+            name_only=name_only,
+            purchase=self.purchase,
+            batch=self.revision + 1,
+            edit_scope=self.scope,
+            affected=affected,
         )
 
     def _restore(self, undo, args):
@@ -398,20 +404,17 @@ class Studio:
         if not entry.rename and self.root.get("name") is not None:
             root.set("name", self.root.get("name"))
         self._sync_dimensions(root)
-        scene = self._scene(root, entry.scope)
-        inverse = self._capture(entry.label, entry.rename, entry.name_only, compact=compact)
-        inverse.batch = entry.batch
-        dst.append(inverse)
-        old_ids = self.scene.entities if entry.scope == self.scope else self._scene(self.root, entry.scope).entities
+        scene = self._scene(root, entry.view_scope)
+        dst.append(replace(entry, xml=self._snapshot(compact), identity=self.identity, purchase=self.purchase,
+                           view_scope=self.scope))
         src.pop()
         self.purchase = entry.purchase
-        self._set_scene(root, scene, entry.scope)
+        self._set_scene(root, scene, entry.view_scope)
         self.identity = entry.identity
         self.revision += 1
-        original = self.history.records.get(entry.batch)
         row = dict(label=("撤销 · " if undo else "重做 · ") + entry.label, revision=self.revision,
-                   batch=entry.batch, by=actor(args), scope=self.scope)
-        self.history.record(row, None, original[1] if original else (), scene.entities.keys() - old_ids.keys())
+                   batch=entry.batch, action="undo" if undo else "redo", by=actor(args), scope=entry.edit_scope)
+        self.history.record(row, None, entry.affected)
         return self.status()
 
     def _edit(self, args, commit, *, review=None):
@@ -506,9 +509,9 @@ class Studio:
             name_only = (
                 rename and len(result["changes"]) == 1 and not (result["created"] or result["deleted"])
             )
-            affected = len(result["changed"]) + len(result["created"]) + len(result["deleted"])
             details = change_details(self.scene, next_scene, result)
-            self.undo_list.append(self._capture(label, rename, name_only, compact=affected >= 64))
+            entry = self._capture(label, rename, name_only, result)
+            self.undo_list.append(entry)
             if catalog is not self.catalog:
                 self.catalog, self.textures = catalog, textures
                 self.catalog_revision += 1
@@ -520,7 +523,7 @@ class Studio:
                        created=len(result["created"]), changed=len(result["changed"]), deleted=len(result["deleted"]))
             if review:
                 row["approvedBy"] = "界面"
-            self.history.record(row, details, result["created"] + result["changed"] + result["deleted"], result["created"])
+            self.history.record(row, details, entry.affected, result["created"])
         return result, next_scene, textures
 
     def _configured(self, args):
@@ -861,26 +864,15 @@ class Studio:
                 state.update(self.collaboration.status(self, args))
                 if proposal := self.reviews.current(self):
                     state["proposal"] = proposal["id"]
-                if self.agent_activity.serial:
-                    self.agent_activity.expire()
-                    state["agentSerial"] = self.agent_activity.serial
             return state
         if action == "propose":
             return self.reviews.propose(self, args)
         if action in ("proposal_status", "proposal_review", "proposal_apply", "proposal_reject"):
             return self.reviews.resolve(self, args)
-        if action == "agent_start":
-            self.agent_activity.start(args)
-            return {}
-        if action == "agent_end":
-            self.agent_activity.finish(args["callId"], args["outcome"])
-            return {}
-        if action == "agent_activity":
-            return self.agent_activity.read()
         if action == "history":
             if "session" in args:
                 self._guard(args)
-            return dict(context, document=self.document, **self.history.read(args, self.scene, self.scope))
+            return dict(context, document=self.document, scope=self.scope, **self.history.read(args, self.scene, self.scope))
         if action == "selection":
             return self.collaboration.selection(self, args)
         if action == "annotate":
@@ -1183,9 +1175,6 @@ class Studio:
             base = self.scene
             commit = args.get("dryRun") is False
             result, scene, _ = self._edit(args, commit)
-            event = self.agent_activity.pending.get(args.get("callId"))
-            if result["committed"] and event:
-                event["revision"] = self.revision
             if commit and args.get("sceneDelta") is True:
                 return dict(self.status(), **self.scene.data(base), activity=list(self.activity), result=result)
             return dict(

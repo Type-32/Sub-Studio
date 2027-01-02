@@ -1,6 +1,7 @@
-import { $, esc, toast } from './ui.js'
+import { $, esc, icon, toast } from './ui.js'
 import { call } from './client.js'
 import { changeDetails } from './change-details.js'
+import { bounds } from './view.js'
 
 function drawChanges(g, view, shapes) {
   const green = '#76f3ad', red = '#ff8585', amber = '#ffcb54'
@@ -49,14 +50,20 @@ function drawChanges(g, view, shapes) {
   g.restore()
 }
 
-const outcome = { applied: '已应用修改', rejected: '已放弃修改', stale: '提案已过时，请重新提案',
-  expired: '提案已过期', failed: '提案未能应用' }
+const outcome = {
+  applied: '已应用修改',
+  rejected: '已放弃修改',
+  stale: '蓝图或选区已变化，请重新预览',
+  expired: '修改已过期',
+  failed: '应用修改失败',
+}
 
 export function installReview(app, windowId) {
   const button = $('#agent-proposal')
   const { view } = app
   let pending, active
-  const blocked = () => app.busy || app.dragging() || app.layout || app.draft || app.connecting || app.prefab ||
+  const blocked = () =>
+    app.busy || app.dragging() || app.layout || app.draft || app.connecting || app.prefab ||
     view.analysis || view.mode === 'clean' || document.querySelector('dialog[open]')
   const request = (action, id) => call('proposal_' + action, { window: windowId, id })
   function show(review) {
@@ -65,20 +72,23 @@ export function installReview(app, windowId) {
     panel.id = 'agent-review'
     panel.setAttribute('aria-label', '审阅修改')
     const warnings = impact.diagnostics.new
-    const caution = [outside.length && `选区外 ${outside.length} 个`, warnings.count && `新增警告 ${warnings.count} 项`,
-      impact.collateral.count && `连带变化 ${impact.collateral.count} 个`].filter(Boolean).join(' · ')
-    panel.innerHTML = `<div class="review-buttons"><strong class="truncate">${esc(review.source)} · ${esc(review.label)}</strong>
+    const caution = [
+      outside.length && `选区外 ${outside.length} 个`,
+      warnings.count && `新增警告 ${warnings.count} 项`,
+      impact.collateral.count && `连带变化 ${impact.collateral.count} 个`,
+    ].filter(Boolean).join(' · ')
+    const count = impact.direct.count + impact.collateral.count
+    panel.innerHTML = `<div class="review-buttons"><strong>${esc(review.label)}</strong>
       <button data-decision="reject">放弃</button><button class="solid" data-decision="apply">应用修改</button>
-      <button data-hide aria-label="收起提案">×</button></div>
+      <button data-hide aria-label="收起" title="收起 (Esc)">${icon('x', 16)}</button></div>
       ${caution ? `<b>${caution}</b>` : ''}
-      <div>尚未应用 · ${impact.direct.count + impact.collateral.count} 个对象 · + 新增　− 删除　Δ 修改</div>
-      <details><summary>查看详情</summary><div class="scroll">
+      <details><summary>修改详情${count ? ` · ${count} 个对象` : ''}</summary><div class="scroll">
       ${outside.length ? `<div>选区外：${outside.map(n => '#' + n).join('、')}</div>` : ''}
       ${warnings.items.map(w => `<div>${esc(w.text)}</div>`).join('')}
       ${warnings.omitted ? `<div>另有 ${warnings.omitted} 项警告</div>` : ''}
       ${impact.addedPackages.length ? `<div>新增依赖：${esc(impact.addedPackages.join('、'))}</div>` : ''}
-      已消除 ${impact.diagnostics.resolved.count} 项 · 仍有 ${impact.diagnostics.remaining.count} 项
-      ${changeDetails(details)}</div></details>`
+      ${impact.diagnostics.resolved.count ? `<div>已解决 ${impact.diagnostics.resolved.count} 项警告</div>` : ''}
+      ${changeDetails(details, true)}</div></details>`
     const draft = {
       id,
       pick: () => true,
@@ -93,8 +103,18 @@ export function installReview(app, windowId) {
     view.draftGuide = (g, v) => drawChanges(g, v, review.shapes)
     panel.querySelector('[data-hide]').onclick = draft.close
     panel.onclick = (ev) => app.run(async () => {
-      const action = ev.target.closest('[data-decision]')?.dataset.decision
-      if (!action || panel.inert || active !== draft) return
+      const data = ev.target.closest('button')?.dataset
+      if (!data || panel.inert || active !== draft) return
+      if (data.locateChange) {
+        const { before, after } = review.shapes.find((shape) => shape.id === +data.locateChange)
+        const rects = [before, after].filter(Boolean).map((shape) => shape.rect)
+        view.fit(bounds(rects), 0.2, 2)
+        app.autoFit = false
+        app.draw()
+        return
+      }
+      const action = data.decision
+      if (!action) return
       panel.inert = true
       try {
         const result = await request(action, id)
@@ -110,13 +130,15 @@ export function installReview(app, windowId) {
     app.draw()
   }
   button.onclick = () => app.run(async () => {
-    if (active) return active.close()
-    if (blocked()) return toast('请先结束当前操作或退出纯净预览')
+    if (blocked()) return toast(view.mode === 'clean' ? '请先退出纯净预览' : '请先结束当前操作')
     const id = pending
     button.disabled = true
     try {
       const review = await request('review', id)
-      if (review.state !== 'pending') return toast(outcome[review.state])
+      if (review.state !== 'pending') {
+        if (pending === id) button.hidden = true
+        return toast(outcome[review.state])
+      }
       if (id !== pending || blocked() || app.scene.revision !== review.revision) return
       show(review)
     } finally {

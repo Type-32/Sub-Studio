@@ -124,20 +124,20 @@ const syncReview = windowId && installReview(app, windowId)
 const drawNotes = windowId && installAnnotations(app)
 function showPin({ pinned }) {
   pinButton.hidden = !pinned
-  if (pinned) {
+  if (pinned && pinButton.dataset.token !== pinned.token) {
     pinButton.dataset.token = pinned.token
-    pinButton.textContent = `Agent · 已固定 ${pinned.count} · 取消`
+    pinButton.querySelector('span').textContent = `已固定 ${pinned.count} 项`
   }
 }
 if (windowId) {
   app.pinSelection = async (ids) => {
     if (ids.join() !== app.getIds().join()) throw Error('选区已变化，请重新选择')
-    const state = await sendView(true)
-    if (state?.pinned) toast('已固定选区，连接本机的助手可读取并传给模型服务')
+    await sendView(true)
   }
   pinButton.onclick = () => run(async () => {
-    await call('unpin', { ...guard(app.scene), token: pinButton.dataset.token })
-    pinButton.hidden = true
+    const token = pinButton.dataset.token
+    await call('unpin', { ...guard(app.scene), token })
+    if (pinButton.dataset.token === token) pinButton.hidden = true
   })
   window.addEventListener('pagehide', () => {
     if (!app.scene?.hasDocument) return
@@ -273,7 +273,6 @@ async function sendView(pin = false) {
   selectionKey = camera.selected.join()
   const state = await call('view', { ...guard(app.scene), ...camera, window: windowId, sequence, pin })
   if (viewSequence === sequence && same(state, app.scene)) showPin(state)
-  return state
 }
 function resize() {
   const r = board.getBoundingClientRect()
@@ -703,7 +702,6 @@ function edit(operations, label, options = {}) {
     const base = options.expected || app.scene
     const result = await changeScene(base, typeof operations === 'function' ? operations() : operations, {
       label,
-      by: 'ui',
       dryRun: false,
     })
     const { result: changes, ...scene } = result
@@ -1220,35 +1218,6 @@ function events() {
   for (const limit of [740, 960])
     matchMedia('(max-width:' + limit + 'px)').addEventListener('change', compact)
 }
-const activityButton = $('#agent-status')
-const activityPanel = $('#agent-activity')
-let agentSerial = 0, lastAgentEdit, activityTimer
-activityPanel.addEventListener('toggle', () => {
-  if (!activityPanel.matches(':popover-open') && !activityTimer) activityButton.hidden = true
-})
-async function syncActivity(state) {
-  if (agentSerial === (state.agentSerial || 0) && !app.offline) return
-  const { items, serial } = await call('agent_activity')
-  agentSerial = serial
-  lastAgentEdit = items.find((item) => item.revision)?.revision
-  const words = { running: '进行中', done: '完成', invalid: '未通过校验', failed: '服务错误', interrupted: '连接中断，结果未确认' }
-  const describe = (row) => `${row.source} · ${row.name}${row.count ? ' ' + row.count : ''} · ${words[row.state]}`
-  activityPanel.innerHTML = '<strong>Agent 活动</strong>' + items.map((row) =>
-    `<div>${esc(describe(row))}${row.repeat ? ' ×' + row.repeat : ''}${row.revision ? ' · R' + row.revision : ''}</div>`
-  ).join('')
-  clearTimeout(activityTimer)
-  const latest = items[0]
-  if (!latest || (latest.state !== 'running' && latest.ageMs > 8000)) {
-    activityButton.hidden = true
-    return
-  }
-  activityButton.hidden = false
-  activityButton.textContent = describe(latest)
-  activityTimer = latest.state === 'running' ? -1 : setTimeout(() => {
-    activityTimer = null
-    if (!activityPanel.matches(':popover-open')) activityButton.hidden = true
-  }, 8000)
-}
 async function sync() {
   if (!app.busy && app.scene) {
     try {
@@ -1259,15 +1228,16 @@ async function sync() {
         showPin(state)
         if (state.reportView && state.hasDocument) await sendView()
       }
-      if (windowId) await syncActivity(state)
-      if (windowId) syncReview(state)
-      if (windowId) await app.syncNotes(state)
+      if (windowId) {
+        syncReview(state)
+        await app.syncNotes(state)
+      }
       await app.syncPreferences(state)
       if (same(state, app.scene) && app.scene.clipboard === lastClipboard) app.scene.clipboard = state.clipboard
       if (!same(state, app.scene) || state.catalogRevision !== app.scene.catalogRevision) {
         if (!document.querySelector('dialog[open]')) {
           await refresh()
-          if (state.hasDocument && state.revision !== lastAgentEdit) toast('蓝图已更新')
+          if (state.hasDocument) toast('蓝图已更新')
         }
       } else if (state.focusSerial !== appliedFocus) agentFocus(state)
       if (app.offline) {
@@ -1277,8 +1247,6 @@ async function sync() {
     } catch {
       if (!app.offline) {
         toast('与本地编辑服务的连接中断', true)
-        activityButton.hidden = true
-        activityPanel.hidePopover()
         app.offline = true
       }
     }

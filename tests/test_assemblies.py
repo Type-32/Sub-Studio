@@ -106,6 +106,32 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(len(self.studio.root), 4)
         self.assertFalse(self.library.exists())
 
+    def test_review_binds_game_assembly_and_keeps_uploaded_xml_independent_of_clipboard(self):
+        self.call("new", kind="Player", name="主艇")
+        self.call("view", window="editor", sequence=1, selected=[])
+        row, = self.call("module_list", source="game")["items"]
+        op = dict(op="paste", assemblyKey=row["key"], x=64, y=96)
+        proposal = self.call("propose", operations=[op])
+        self.assertEqual(proposal["created"], 3)
+        self.alarm.write_text(ASSEMBLY.replace("Water signal", "Alarm"), encoding="utf8")
+        self.assertEqual(self.call("proposal_apply", window="editor", id=proposal["id"])["state"], "stale")
+        self.assertFalse(self.studio.undo_list)
+        self.assertFalse(self.studio.scene.entities)
+
+        proposal = self.call("propose", operations=[op])
+        self.assertEqual(self.call("proposal_apply", window="editor", id=proposal["id"])["state"], "applied")
+        self.call("view", window="editor", sequence=2, selected=[1])
+        self.call("copy", ids=[1])
+        upload = dict(op="paste", data=encoded(ASSEMBLY), filename="报警.xml", x=96, y=64)
+        proposal = self.call("propose", operations=[upload], by="MCP")
+        clipboard = self.call("copy", ids=[2])["clipboard"]
+        review = self.call("proposal_review", window="editor", id=proposal["id"])
+        self.assertEqual(review["source"], "MCP")
+        self.assertEqual(self.call("proposal_apply", window="editor", id=proposal["id"])["state"], "applied")
+        self.assertEqual(self.studio.root[-1].find("Wire").get("nodes"), "71;64;96;80;114;64")
+        self.assertEqual(self.call("undo")["clipboard"], clipboard)
+        self.assertEqual(len(self.studio.root), 3)
+
     def test_local_group_found_without_enabling_or_rewriting_game(self):
         before = self.config.read_bytes()
         name = "玩家预设"

@@ -1,5 +1,3 @@
-"""Read-only discovery for set.attrs, using the editor's field tables and catalog."""
-
 import json
 import re
 from collections import defaultdict
@@ -13,7 +11,6 @@ from installation import BASE
 
 @cache
 def _web_fields():
-    # The help modules export flat string literals. Read only data, never execute JS.
     web = BASE / "web"
     help_text, summaries = {}, {}
     for group in ("entities", "devices", "signals", "resources", "components"):
@@ -28,7 +25,6 @@ def _web_fields():
 
 
 def _ui(kind, field, prefab, steps):
-    # Context-dependent exceptions in controls.js limits(), not edit restrictions.
     if field == "scale":
         minimum = 0.1 if kind == "structure" else prefab.get("minScale", 0.01)
         values = [0.1, minimum, prefab.get("maxScale", 10)]
@@ -251,7 +247,6 @@ def _components(element, definition):
 
 
 def properties(scene, id, component=None, index=None, *, key=None, detail=False):
-    """Entity fields and component addresses, or fields of the named component instances."""
     if type(id) is not int:
         raise ValueError("请提供整数实体 ID")
     if type(detail) is not bool:

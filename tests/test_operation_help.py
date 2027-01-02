@@ -43,6 +43,12 @@ class OperationHelpTests(unittest.TestCase):
         self.assertIn("端口", existing["constraints"])
         self.assertIn("wire", new["defaults"])
 
+    def test_game_assembly_sources(self):
+        self.assertEqual(lookup(None, "ItemAssembly")["items"][0]["operation"], "paste")
+        paste = lookup(schema(), operation="paste")
+        for source in ("module", "assemblyKey", "assemblyPath", "clipboard", "token"):
+            self.assertIn(source, paste["optional"])
+
     def test_every_schema_example_previews_without_committing(self):
         home = Path(self.enterContext(TemporaryDirectory())).resolve()
         content = home / "Content"

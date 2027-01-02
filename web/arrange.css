@@ -103,20 +103,26 @@
 }
 #agent-review {
   z-index: 3;
-  padding: 8px 12px 0;
+  left: auto;
+  right: 12px;
+  transform: none;
+  width: 350px;
+  padding: 8px 10px 0;
   max-height: calc(100% - 55px);
   overflow: auto;
   line-height: 1.6;
   font-size: 12px;
 }
-#agent-review b,
-#agent-proposal {
-  color: var(--accent);
+#agent-review b {
+  color: var(--danger);
 }
 #agent-review .scroll {
   max-height: 32vh;
-  max-width: min(390px, 100%);
   overflow-wrap: anywhere;
+}
+#agent-review summary {
+  padding-inline: 4px;
+  color: var(--muted);
 }
 .review-buttons {
   display: flex;
@@ -125,19 +131,20 @@
   margin-bottom: 4px;
 }
 .review-buttons strong {
-  max-width: 20ch;
+  font-size: 14px;
+  overflow-wrap: anywhere;
   flex: 1;
 }
 .review-buttons button {
-  white-space: nowrap;
-  padding: 5px;
+  flex: none;
+  height: 32px;
+  padding: 0 8px;
 }
-@media (max-width: 1100px) {
-  .foot-main:has(#agent-proposal:not([hidden])) :is(#agent-status, #pointer, #counts) {
-    display: none;
-  }
+.review-buttons [data-hide] {
+  padding-inline: 4px;
+  color: var(--muted);
 }
-#stage:has(#mirror-preview) :is(#hint, #canvas-stamp) {
+#stage:has(#mirror-preview, #agent-review) :is(#hint, #canvas-stamp) {
   display: none;
 }
 .mirror-controls {

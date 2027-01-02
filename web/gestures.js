@@ -876,7 +876,6 @@ export function gestures(app) {
     app.run(async () => {
       if (!app.scene || ev.isComposing || document.querySelector('dialog[open]')) return
       if (
-        $('#agent-activity').matches(':popover-open') ||
         snapOptions.matches(':popover-open') ||
         $('#update-panel').matches(':popover-open') ||
         $('#arrange-options')?.matches(':popover-open') ||

@@ -183,7 +183,7 @@ export function objectMenu(app, ev, entity, { point, snapped, hits = [] } = {}) 
     add('batch', 'sliders-horizontal', '批量修改属性')
   }
   add('focus', 'focus', '聚焦', null, 'F')
-  if (app.pinSelection) add('pin-selection', 'scan', '提供给 Agent', () => app.pinSelection(ids))
+  if (app.pinSelection) add('pin-selection', 'scan', '固定给 AI', () => app.pinSelection(ids))
   const canDuplicate = ids.every(
     (id) => !view.byId[id].wire || view.byId[id].endpoints.every((t) => view.selection.has(t.id))
   )

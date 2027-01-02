@@ -1,6 +1,4 @@
 import gzip
-import os
-import shutil
 import struct
 import unittest
 from io import BytesIO
@@ -10,9 +8,7 @@ from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 import save_reader
-from blueprint import DEFAULT_GAME, decode, encode, new_design
-from campaign_import import READER_ENV, _read_with_powershell, read_campaign
-from installation import BASE
+from blueprint import encode, new_design
 
 BAD_ARCHIVE = "无法解压这份存档，请选择完整的《潜渊症》战役存档。"
 BAD_SESSION = "存档中的 gamesession.xml 缺失或无法读取。"
@@ -51,7 +47,7 @@ class SaveReaderTests(unittest.TestCase):
         self.ship = make_ship("深海一号")
 
     def parse(self, entries):
-        return save_reader.parse_save(make_save(entries))
+        return save_reader.read_save(BytesIO(make_save(entries)))
 
     def test_singleplayer_and_multiplayer_flags(self):
         for flag, expected in (("false", "singleplayer"), ("true", "multiplayer"), ("True", "multiplayer"), ("FALSE", "singleplayer")):
@@ -151,7 +147,7 @@ class SaveReaderTests(unittest.TestCase):
         ):
             with self.subTest(data=data[:12]):
                 with self.assertRaisesRegex(ValueError, BAD_ARCHIVE):
-                    save_reader.parse_save(data)
+                    save_reader.read_save(BytesIO(data))
 
     def test_length_fields_rejected(self):
         def gz(payload):
@@ -170,7 +166,7 @@ class SaveReaderTests(unittest.TestCase):
         for data in cases:
             with self.subTest(data=data[:16]):
                 with self.assertRaisesRegex(ValueError, BAD_ARCHIVE):
-                    save_reader.parse_save(data)
+                    save_reader.read_save(BytesIO(data))
 
     def test_duplicate_entries_rejected(self):
         entries = [("gamesession.xml", session_xml()), ("gamesession.xml", session_xml()), ("深海一号.sub", self.ship)]
@@ -178,7 +174,10 @@ class SaveReaderTests(unittest.TestCase):
             self.parse(entries)
 
     def test_unsafe_entry_names_rejected(self):
-        for name in ("../evil.sub", "..\\evil.sub", "/etc/passwd", "C:\\Windows\\x", "sub/dir.txt", "..", "."):
+        for name in (
+            "../evil.sub", "..\\evil.sub", "/etc/passwd", "C:\\Windows\\x", "a/../../b",
+            "x:y", "NUL.txt", "sub/CON", "file.", "file ", "..", ".",
+        ):
             with self.subTest(name=name):
                 entries = [("gamesession.xml", session_xml()), (name, b"x")]
                 with self.assertRaisesRegex(ValueError, "不安全的条目名称"):
@@ -191,6 +190,12 @@ class SaveReaderTests(unittest.TestCase):
                 mode, data = self.parse(save_entries(ship, name=name, ismultiplayer="true"))
                 self.assertEqual((mode, data), ("multiplayer", ship))
 
+    def test_period_before_extension_is_part_of_the_name(self):
+        root = new_design("UDS", "Player", "1.15.41.0", "Vanilla")
+        root.set("name", "U.D.S.")
+        ship = encode(root)
+        self.assertEqual(self.parse(save_entries(ship, name="U.D.S.")), ("unknown", ship))
+
     def test_read_save_reads_file_and_rejects_missing(self):
         with TemporaryDirectory() as tmp:
             save = Path(tmp) / "测试.save"
@@ -199,60 +204,42 @@ class SaveReaderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "无法读取战役存档"):
                 save_reader.read_save(Path(tmp) / "missing.save")
 
+    def test_main_ship_before_or_after_session(self):
+        ship = make_ship("A💡艇")
+        session = b'<?xml version="1.0"?>' + session_xml("A💡艇", ismultiplayer="true").replace(b"Gamesession", b"GameSession")
+        files = [
+            ("other.sub", make_ship("other")),
+            ("A💡艇.SUB", ship),
+            ("GameSession.xml", session),
+            ("backup\\A💡艇.sub", self.ship),
+            ("backup/gamesession.xml", b"ignored"),
+        ]
+        for entries in (files, files[::-1]):
+            self.assertEqual(self.parse(entries), ("multiplayer", ship))
 
-class ReaderSelectionTests(unittest.TestCase):
-    def test_default_reader_uses_python_without_game_directory(self):
-        ship = make_ship("深海一号")
-        with TemporaryDirectory() as tmp:
-            save = Path(tmp) / "campaign.save"
-            save.write_bytes(make_save(save_entries(ship, ismultiplayer="false")))
-            with patch.dict(os.environ, {}, clear=False):
-                os.environ.pop(READER_ENV, None)
-                self.assertEqual(read_campaign(save, Path(tmp) / "不存在的游戏目录"), ("singleplayer", ship))
+    def test_windows_case_and_separators_for_duplicates(self):
+        for names in (("GameSession.xml", "gamesession.XML"), ("a/b", "A\\B")):
+            with self.subTest(names=names), self.assertRaisesRegex(ValueError, "重复条目"):
+                self.parse([(names[0], session_xml()), (names[1], b"")])
 
-    def test_python_value_is_explicit_default(self):
-        ship = make_ship("深海一号")
-        with TemporaryDirectory() as tmp:
-            save = Path(tmp) / "campaign.save"
-            save.write_bytes(make_save(save_entries(ship, ismultiplayer="true")))
-            with patch.dict(os.environ, {READER_ENV: " Python "}):
-                self.assertEqual(read_campaign(save, Path("game")), ("multiplayer", ship))
+    def test_archive_limit_includes_headers_and_utf16_names(self):
+        entries = save_entries(self.ship) + [("💡" * 127 + "x", b"")]
+        size = sum(len(record(*entry)) for entry in entries)
+        with patch.object(save_reader, "LIMIT", size):
+            self.assertEqual(self.parse(entries), ("unknown", self.ship))
+        with patch.object(save_reader, "LIMIT", size - 1), self.assertRaisesRegex(ValueError, BAD_ARCHIVE):
+            self.parse(entries)
+        with self.assertRaisesRegex(ValueError, BAD_ARCHIVE):
+            self.parse(save_entries(self.ship) + [("💡" * 128, b"")])
 
-    def test_powershell_switch_uses_script_reader(self):
-        with patch.dict(os.environ, {READER_ENV: "PowerShell"}), patch(
-            "campaign_import._read_with_powershell", return_value=("singleplayer", b"ship")
-        ) as reader:
-            self.assertEqual(read_campaign(Path("x.save"), Path("game")), ("singleplayer", b"ship"))
-            reader.assert_called_once_with(Path("x.save"), Path("game"))
-
-    def test_unknown_reader_is_rejected(self):
-        with patch.dict(os.environ, {READER_ENV: "ruby"}):
-            with self.assertRaisesRegex(ValueError, "未知的战役存档读取器"):
-                read_campaign(Path("x.save"), Path("game"))
-
-
-@unittest.skipUnless(
-    shutil.which("pwsh")
-    and (DEFAULT_GAME / "Barotrauma.dll").is_file()
-    and (DEFAULT_GAME / "Content/Submarines/Dugong.sub").is_file()
-    and (BASE / "desktop/ReadCampaign.ps1").is_file(),
-    "需要游戏和 PowerShell 7",
-)
-class PowerShellEquivalenceTests(unittest.TestCase):
-    def test_matches_powershell_reader_on_synthetic_saves(self):
-        original = (DEFAULT_GAME / "Content/Submarines/Dugong.sub").read_bytes()
-        for multiplayer, ship_name in ((False, "深海一号"), (True, "好友 #1")):
-            with self.subTest(name=ship_name):
-                root = decode(original)
-                root.set("name", ship_name)
-                ship = encode(root)
-                mode = "multiplayer" if multiplayer else "singleplayer"
-                data = make_save(save_entries(ship, name=ship_name, ismultiplayer="true" if multiplayer else "false"))
-                with TemporaryDirectory() as tmp:
-                    save = Path(tmp).resolve() / "测试.save"
-                    save.write_bytes(data)
-                    self.assertEqual(save_reader.read_save(save), (mode, ship))
-                    self.assertEqual(_read_with_powershell(save, DEFAULT_GAME), (mode, ship))
+    def test_session_requires_safe_xml(self):
+        for raw in (
+            b'<?xml version="1.0" encoding="unknown"?><Gamesession submarine="A"/>',
+            b'<!DOCTYPE Gamesession><Gamesession submarine="A"/>',
+            '<!DOCTYPE Gamesession><Gamesession submarine="A"/>'.encode("utf-16"),
+        ):
+            with self.subTest(raw=raw[:20]), self.assertRaisesRegex(ValueError, BAD_SESSION):
+                self.parse([("gamesession.xml", raw)])
 
 
 if __name__ == "__main__":

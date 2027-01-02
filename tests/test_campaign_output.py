@@ -58,6 +58,13 @@ class CampaignOutputTests(unittest.TestCase):
         sub.set("name", self.root.get("name"))
         self.assertEqual(ET.tostring(sub), ET.tostring(self.root))
 
+    def test_player_type_normalized_only_for_local_mod(self):
+        self.root.set("type", "player")
+        ship = encode(self.root)
+        output = self.output.extract(self.save, ship, "local")
+        self.assertEqual(decode(Path(output["path"]).read_bytes()).get("type"), "Player")
+        self.assertEqual(Path(output["reference"]).read_bytes(), ship)
+
     def test_preserves_previous_exports_and_player_edits(self):
         first = self.output.extract(self.save, self.ship, "local")
         edited = Path(first["path"])
